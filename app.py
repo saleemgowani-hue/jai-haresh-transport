@@ -1,0 +1,1495 @@
+"""જય હરેશ ટ્રાન્સપોર્ટ - બોલીને / લખીને ગુજરાતી રસીદ (LR), મેમો, ટ્રક રિપોર્ટ અને બિલ.
+SSG Softech Solution"""
+import base64, datetime as dt, difflib, hashlib, hmac, io, json, os, re, secrets as _sec
+from urllib.parse import quote
+import pandas as pd
+import streamlit as st
+
+st.set_page_config(page_title="જય હરેશ ટ્રાન્સપોર્ટ", page_icon="🚚", layout="centered")
+import ai, excel, guj, pdfs, store
+from company import DEFAULTS
+from guj import gd, ed, inr
+from pdfs import num, fmt_d, truck_fmt, recover, goods, nangs, kgs
+from store import S, Dup
+
+ss = st.session_state
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+BILL_ON = str(S.get("BILL", "on")).strip().lower() not in ("off", "no", "false", "0")   # બિલ વિભાગ ચાલુ/બંધ (secrets માંથી)
+GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+STATES = {"24": "ગુજરાત", "27": "મહારાષ્ટ્ર", "08": "રાજસ્થાન", "23": "મધ્ય પ્રદેશ", "26": "દાદરા નગર હવેલી, દમણ દીવ", "07": "દિલ્હી", "09": "ઉત્તર પ્રદેશ",
+          "06": "હરિયાણા", "03": "પંજાબ", "29": "કર્ણાટક", "33": "તામિલનાડુ", "36": "તેલંગાણા", "37": "આંધ્ર પ્રદેશ", "32": "કેરળ", "30": "ગોવા",
+          "22": "છત્તીસગઢ", "19": "પશ્ચિમ બંગાળ", "10": "બિહાર", "20": "ઝારખંડ", "21": "ઓડિશા", "18": "આસામ", "05": "ઉત્તરાખંડ", "02": "હિમાચલ પ્રદેશ",
+          "01": "જમ્મુ કાશ્મીર", "04": "ચંદીગઢ", "11": "સિક્કિમ", "12": "અરુણાચલ પ્રદેશ", "13": "નાગાલેન્ડ", "14": "મણિપુર", "15": "મિઝોરમ", "16": "ત્રિપુરા",
+          "17": "મેઘાલય", "31": "લક્ષદ્વીપ", "34": "પુડુચેરી", "35": "આંદામાન નિકોબાર", "38": "લદ્દાખ", "97": "અન્ય"}
+FT = {"TOPAY": "વસુલી (To Pay)", "PAID": "ભરેલ (Paid)", "TBB": "ખાતે (TBB)"}
+RU = {"KG": "૧ કિ.ગ્રા.", "NANG": "૧ દાગીનો", "MT": "૧ ટન", "FIX": "ફિક્સ"}
+TAX = {"NONE": "GST વગર", "RCM5": "GST (RCM 5%)"}
+MAXI = 8
+
+
+def today():
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).date()   # સર્વર ગમે ત્યાં હોય, ભારતની તારીખ
+
+
+def now_t():
+    """LR બનાવવાનો સમય - system માંથી (ભારતનો સમય)."""
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).strftime("%H:%M")
+
+
+def cfg(k, default=""):
+    v = store.kv("settings").get(k)
+    return str(v) if v is not None else str(S.get(k, DEFAULTS.get(k, default)))
+
+
+def D(x):
+    return gd(x) if cfg("DIGITS") != "en" else ed(x)
+
+
+def tnorm(t):
+    """'gj-03 ab 1234' -> GJ03AB1234"""
+    return re.sub(r"[^A-Z0-9]", "", ed(t).upper())
+
+
+def nokey(x):
+    return re.sub(r"\s+", " ", ed(x)).strip().upper()
+
+
+def pkey(x):
+    return re.sub(r"\s+", " ", str(x or "")).strip().upper()
+
+
+def day(x):
+    try:
+        return dt.date.fromisoformat(str(x))
+    except ValueError:
+        return None
+
+
+def flash(slot, kind, txt):
+    ss["msg_" + slot] = (kind, txt)
+
+
+def show(slot):
+    if "msg_" + slot in ss:
+        k, t = ss.pop("msg_" + slot); getattr(st, k)(t)
+
+
+def split_list(k):
+    return [x.strip() for x in re.split(r"[,\n]", cfg(k)) if x.strip()]
+
+
+# ==================== ડેટા ====================
+def lrs(fresh=False):
+    return store.all_rows("L:", fresh)
+
+
+def memos(fresh=False):
+    return store.all_rows("M:", fresh)
+
+
+def bills(fresh=False):
+    return store.all_rows("B:", fresh)
+
+
+def next_no(rows, field, start, prefix=""):
+    best = 0
+    for r in rows:
+        m = re.search(r"(\d+)$", ed(r.get(field, "")))
+        if m:
+            best = max(best, int(m[1]))
+    try:
+        s0 = int(ed(cfg(start)) or 1)
+    except ValueError:
+        s0 = 1
+    return f"{prefix}{max(best + 1, s0)}"
+
+
+def parties():
+    return store.kv("parties")
+
+
+def uniq(vals):
+    out = {}
+    for v in vals:
+        v = re.sub(r"\s+", " ", str(v or "")).strip()
+        if v:
+            out.setdefault(pkey(v), v)
+    return list(out.values())
+
+
+def party_names():
+    return sorted(uniq([p.get("name") for p in parties().values()] + [r.get(k) for r in lrs() for k in ("consignor", "consignee")]))
+
+
+def place_names():
+    return uniq(split_list("PLACES") + sorted(uniq(r.get(k) for r in lrs() for k in ("frm", "to"))))
+
+
+def goods_names():
+    return uniq([i.get("descr") for r in lrs()[:400] for i in r.get("items") or []] + split_list("GOODS"))
+
+
+def trucks():
+    return uniq([m.get("truck") for m in memos()] + [r.get("truck") for r in lrs()])
+
+
+def party_save(recs):
+    """[{name, gstin, mob, addr, state, tax}] - ભરેલી વિગત જ બદલાય, ખાલી વિગતથી જૂની ભૂંસાય નહીં."""
+    p = dict(parties()); ch = False
+    for r in recs:
+        if not str(r.get("name") or "").strip():
+            continue
+        old = p.get(pkey(r["name"]), {})
+        new = {**old, **{k: v for k, v in r.items() if v not in (None, "")}}
+        if new.get("gstin") and new["gstin"][:2] in STATES:
+            new["state"] = new["gstin"][:2]
+        if new != old:
+            p[pkey(r["name"])] = new; ch = True
+    if ch:
+        store.kv_set("parties", p)
+
+
+def load_date(r):
+    """માલ ટ્રકમાં ક્યારે ચડ્યો: મેમોની તારીખ, નહીં તો રસીદની તારીખ."""
+    return r.get("memo_date") or r.get("date") or ""
+
+
+def link_docs(kind, field, no, doc, chosen, extra, is_new):
+    """મેમો / બિલ સેવ + તેની રસીદોમાં નંબર જોડો. બીજા મેમો/બિલમાં ગયેલી રસીદ ન લેવાય."""
+    fresh = {r["lr_no"]: r for r in lrs(True)}
+    for n in chosen:
+        if n not in fresh:
+            raise ValueError(f"રસીદ {n} મળી નથી.")
+        cur = str(fresh[n].get(field) or "")
+        if cur and cur != no:
+            raise ValueError(f"રસીદ {n} પહેલેથી નં. {cur} માં છે. સેવ થયું નથી.")
+    ups = [(f"L:{n}", {**fresh[n], field: no, **extra}) for n in chosen]
+    clear = {k: "" for k in [field, *extra]}
+    ups += [(f"L:{n}", {**r, **clear}) for n, r in fresh.items() if r.get(field) == no and n not in chosen]
+    if is_new:
+        store.put(f"{kind}:{no}", doc, new=True)
+        store.put_many(ups)
+    else:
+        store.put_many([(f"{kind}:{no}", doc)] + ups)
+
+
+# ==================== QR / લિંક ====================
+@st.cache_resource
+def _secret():
+    if S.get("QR_SECRET"):
+        return str(S["QR_SECRET"])
+    v = store.get("K:qr_secret")
+    if not v:
+        try:
+            store.put("K:qr_secret", {"v": _sec.token_hex(16)}, new=True)
+        except Dup:
+            pass
+        v = store.get("K:qr_secret")
+    return v["v"]
+
+
+def sig(kind, id_):
+    return hmac.new(_secret().encode(), f"{kind}|{id_}".encode(), hashlib.sha256).hexdigest()[:12]
+
+
+def view_link(kind, id_):
+    b = cfg("APP_URL").strip().rstrip("/")
+    if not b:
+        return ""
+    return f"{b if b.startswith('http') else 'https://' + b}/?v={kind}&id={quote(str(id_), safe='')}&k={sig(kind, id_)}"
+
+
+def lr_qr(d):
+    rm = lambda x: guj.roman(x)[:24]
+    return view_link("lr", d["lr_no"]) or "\n".join([f"LR {ed(d['lr_no'])}  {fmt_d(d.get('date'))} {pdfs.tm(d.get('time'))}".rstrip(), f"{rm(d.get('frm'))} - {rm(d.get('to'))}",
+                                                     f"{rm(d.get('consignor'))} > {rm(d.get('consignee'))}", f"Nang {nangs(d):g}  Rs {num(d.get('total')):g}"])
+
+
+def copy_list():
+    return split_list("LR_COPIES") if cfg("LR_COPY_MODE") == "all" else [""]
+
+
+@st.cache_data(max_entries=60, show_spinner=False)
+def _lr_pdf(js, conf, qrs, copies, paper):
+    c = json.loads(conf); ds = json.loads(js)
+    return pdfs.make_lr(ds, lambda k, d="": c.get(k, d), (lambda d: qrs[[x["lr_no"] for x in ds].index(d["lr_no"])]), list(copies), paper)
+
+
+def lr_pdf(ds):
+    ds = ds if isinstance(ds, list) else [ds]
+    conf = json.dumps({k: cfg(k) for k in DEFAULTS}, ensure_ascii=False) 
+    stamp = [os.path.getmtime(p) if os.path.exists(p) else 0 for p in (pdfs.LOGO, pdfs.SIGN)]
+    return _lr_pdf(json.dumps([{**d, "_s": stamp} for d in ds], ensure_ascii=False), conf, tuple(lr_qr(d) for d in ds), tuple(copy_list()), cfg("LR_PAPER"))
+
+
+def memo_rows(m):
+    by = {r["lr_no"]: r for r in lrs()}
+    return [by[n] for n in m.get("lrs") or [] if n in by]
+
+
+def memo_pdf(m, rows=None):
+    return pdfs.make_memo(m, rows if rows is not None else memo_rows(m), cfg, view_link("memo", m["no"]) or None)
+
+
+def bill_pdf(b):
+    tot = sum(num(x.get("amount")) for x in b.get("lines") or [])
+    q = view_link("bill", b["inv_no"]) or f"Bill {ed(b['inv_no'])}  {fmt_d(b.get('inv_date'))}\n{guj.roman(b.get('buyer'))[:30]}\nLR {', '.join(b.get('lrs') or [])[:60]}\nRs {tot:.2f}"
+    return pdfs.make_bill(b, cfg, STATES, q)
+
+
+def fname(*parts):
+    t = " ".join(str(p) for p in parts if p)
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s.\-\u0A80-\u0AFF]", " ", t)).strip()[:110]
+
+
+def lr_name(d):
+    return fname(d.get("consignor"), ed(d.get("lr_no")), fmt_d(d.get("date"))) + ".pdf"
+
+
+def print_button(pdf, label, auto=False):
+    """Print dialog સીધો ખુલે. મોબાઈલમાં PDF નવી ટેબમાં ખુલે, ત્યાંથી Share > Print."""
+    import streamlit.components.v1 as components
+    components.html(f"""<style>body{{margin:0;font-family:"Nirmala UI","Noto Sans Gujarati",sans-serif}}
+button{{width:100%;height:40px;border-radius:8px;border:1px solid rgba(49,51,63,.25);background:#fff;font-size:15px;cursor:pointer;color:#31333F}}
+button:hover{{border-color:#9E175C;color:#9E175C}}</style><button id="b">{label}</button><script>
+const b64="{base64.b64encode(pdf).decode()}";const mob=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+function u(){{const s=atob(b64),a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return URL.createObjectURL(new Blob([a],{{type:"application/pdf"}}));}}
+document.getElementById("b").onclick=function(){{const url=u();if(mob){{window.open(url,"_blank");return;}}
+let f=document.getElementById("pf");if(f)f.remove();f=document.createElement("iframe");f.id="pf";f.style.cssText="position:fixed;width:1px;height:1px;border:0;opacity:0";f.src=url;
+f.onload=function(){{setTimeout(function(){{try{{f.contentWindow.focus();f.contentWindow.print();}}catch(e){{window.open(url,"_blank");}}}},300);}};document.body.appendChild(f);}};
+if({'true' if auto else 'false'}&&!mob)document.getElementById("b").click();</script>""", height=44)
+
+
+def preview(pdf, label="👁️ પ્રિવ્યૂ જુઓ", expanded=False):
+    with st.expander(label, expanded=expanded):
+        try:
+            st.image(pdfs.to_png(pdf, 120), width='stretch')
+        except Exception as e:
+            st.caption(f"પ્રિવ્યૂ ન બન્યો: {e}")
+
+
+# ==================== WhatsApp ====================
+def wa_no(raw):
+    n = re.sub(r"\D", "", ed(raw))
+    return "91" + n if len(n) == 10 else n
+
+
+def wa_api():
+    return bool(S.get("WA_TOKEN") and S.get("WA_PHONE_ID"))
+
+
+def wa_send(pdf, name, to, caption):
+    """Meta WhatsApp Cloud API થી PDF જાતે મોકલે (WHATSAPP_SETUP.txt)."""
+    import requests
+    base = f"https://graph.facebook.com/{S.get('WA_API_VERSION', 'v25.0')}/{S['WA_PHONE_ID']}"
+    h = {"Authorization": "Bearer " + str(S["WA_TOKEN"])}
+    r = requests.post(base + "/media", headers=h, timeout=60, data={"messaging_product": "whatsapp", "type": "application/pdf"}, files={"file": (name, pdf, "application/pdf")})
+    if r.status_code >= 300:
+        raise RuntimeError("PDF upload: " + r.text[:250])
+    doc = {"id": r.json()["id"], "filename": name}
+    if S.get("WA_TEMPLATE"):
+        msg = {"type": "template", "template": {"name": S["WA_TEMPLATE"], "language": {"code": S.get("WA_LANG", "en")}, "components": [
+            {"type": "header", "parameters": [{"type": "document", "document": doc}]}, {"type": "body", "parameters": [{"type": "text", "text": caption.replace("\n", " | ")[:200]}]}]}}
+    else:
+        msg = {"type": "document", "document": {**doc, "caption": caption}}
+    r = requests.post(base + "/messages", headers=h, timeout=60, json={"messaging_product": "whatsapp", "to": wa_no(to), **msg})
+    if r.status_code >= 300:
+        raise RuntimeError(r.text[:300])
+
+
+def wa_buttons(text, people=()):
+    """API key વગર: WhatsApp ખુલે, મેસેજ તૈયાર. people: [(નામ, મોબાઈલ)]"""
+    ps = [(n, wa_no(m)) for n, m in people if len(wa_no(m)) >= 10] or [("", "")]
+    for col, (n, m) in zip(st.columns(len(ps)), ps):
+        col.link_button(f"📲 WhatsApp {n}".strip(), f"https://wa.me/{m}?text={quote(text)}", width='stretch')
+
+
+def lr_text(d):
+    ls = [f"*{cfg('COMPANY_NAME')}*", f"રસીદ નં.: {ed(d['lr_no'])}   તા.: {fmt_d(d.get('date'))} {pdfs.tm(d.get('time'))}".rstrip(), f"બુકીંગ: {d['office']}" if d.get("office") else "", f"{d.get('frm')} થી {d.get('to')}", f"મોકલનાર: {d.get('consignor')}",
+          f"લેનાર: {d.get('consignee')}", f"માલ: {goods(d)}   નંગ: {nangs(d):g}", f"રકમ: રૂા. {inr(num(d.get('total')))} ({FT.get(d.get('ftype'), '')})",
+          f"ટ્રક: {truck_fmt(d.get('truck'))}" if d.get("truck") else ""]
+    u = view_link("lr", d["lr_no"])
+    return "\n".join([x for x in ls if x] + ([f"રસીદ જુઓ: {u}"] if u else []))
+
+
+# ==================== QR / લિંકથી ખુલતું પાનું (પાસવર્ડ વગર, ફક્ત તે જ કાગળ) ====================
+def truck_select(t, d1="", d2=""):
+    rows = [r for r in lrs() if tnorm(r.get("truck")) == t and (not d1 or load_date(r) >= d1) and (not d2 or load_date(r) <= d2)]
+    return sorted(({**r, "ld": load_date(r)} for r in rows), key=lambda r: (r["ld"], r.get("to") or "", r["lr_no"]))
+
+
+def driver_of(rows):
+    return next((" ".join(x for x in (r.get("driver"), r.get("driver_mob")) if x) for r in reversed(rows) if r.get("driver")), "")
+
+
+if "v" in st.query_params:
+    q = st.query_params; kind, id_ = q.get("v", ""), q.get("id", "")
+    st.title("🚚 " + cfg("COMPANY_NAME"))
+    try:
+        if not hmac.compare_digest(sig(kind, id_), str(q.get("k", ""))):
+            raise ValueError
+        if kind == "lr":
+            x = store.get("L:" + id_); pdf, nm = lr_pdf(x), lr_name(x)
+        elif kind == "memo":
+            x = store.get("M:" + id_); pdf, nm = memo_pdf(x), fname("Memo", id_) + ".pdf"
+        elif kind == "bill":
+            x = store.get("B:" + id_); pdf, nm = bill_pdf(x), fname("Bill", id_) + ".pdf"
+        else:
+            t, d1, d2 = id_.split("~"); rs = truck_select(t, d1, d2)
+            pdf, nm = pdfs.make_truck(t, rs, fmt_d(d1) if d1 == d2 else f"{fmt_d(d1)} થી {fmt_d(d2)}", cfg, driver_of(rs)), f"Truck {t}.pdf"
+        st.download_button("📄 PDF ડાઉનલોડ", pdf, file_name=nm, mime="application/pdf", width='stretch', type="primary")
+        import pymupdf
+        for i in range(min(pymupdf.open(stream=pdf, filetype="pdf").page_count, 6)):
+            st.image(pdfs.to_png(pdf, 130, i), width='stretch')
+    except Exception:
+        st.error("આ લિંક સાચી નથી અથવા કાગળ મળ્યો નથી.")
+    st.stop()
+
+
+# ==================== પાસવર્ડ ====================
+def pw_hash(pw, salt=None):
+    salt = salt or _sec.token_hex(16)
+    return f"{salt}${hashlib.pbkdf2_hmac('sha256', pw.encode(), bytes.fromhex(salt), 200_000).hex()}"
+
+
+def pw_check(pw, stored):
+    master = str(S.get("MASTER_PASSWORD", "")).strip()
+    ok = bool(stored) and hmac.compare_digest(pw_hash(pw, stored.split("$")[0]), stored)
+    return bool(pw) and (ok or (bool(master) and hmac.compare_digest(pw.encode(), master.encode())))
+
+
+def pw_stored():
+    return (store.get("K:password") or {}).get("h", "")
+
+
+if not ss.get("auth"):
+    try:
+        stored = pw_stored()
+    except Exception as e:
+        st.error(f"ડેટાબેઝ ખુલ્યો નથી: {e}"); st.stop()
+    st.title("🚚 " + cfg("COMPANY_NAME"))
+    with st.form("login"):
+        if stored:
+            st.subheader("🔐 પાસવર્ડ નાખો")
+            p = st.text_input("પાસવર્ડ", type="password")
+            if st.form_submit_button("🔓 ખોલો", type="primary", width='stretch'):
+                if pw_check(p, stored):
+                    ss["auth"] = True; st.rerun()
+                st.error("પાસવર્ડ ખોટો છે.")
+        else:
+            st.subheader("🔐 નવો પાસવર્ડ બનાવો")
+            st.caption("પહેલી વાર છે. હવે પછી સોફ્ટવેર આ જ પાસવર્ડથી ખુલશે.")
+            p1 = st.text_input("નવો પાસવર્ડ", type="password"); p2 = st.text_input("ફરીથી પાસવર્ડ", type="password")
+            if st.form_submit_button("✅ પાસવર્ડ સેટ કરો", type="primary", width='stretch'):
+                if len(p1) < 4:
+                    st.error("પાસવર્ડ ઓછામાં ઓછા 4 અક્ષરનો રાખો.")
+                elif p1 != p2:
+                    st.error("બંને પાસવર્ડ સરખા નથી.")
+                else:
+                    try:
+                        store.put("K:password", {"h": pw_hash(p1)}, new=True); ss["auth"] = True; st.rerun()
+                    except Dup:
+                        st.error("પાસવર્ડ પહેલેથી બની ગયો છે. પેજ ફરી ખોલો.")
+    st.stop()
+
+
+@st.cache_resource
+def _restore_images():
+    """ઓનલાઈન restart પછી logo / સહી / સિક્કો ડેટાબેઝમાંથી પાછા લાવો."""
+    for k, p in (("logo", pdfs.LOGO), ("sign", pdfs.SIGN), ("stamp", pdfs.STAMP)):
+        v = store.kv("img_" + k).get("b")
+        if v:
+            with open(p, "wb") as f:
+                f.write(base64.b64decode(v))
+    return True
+
+
+_restore_images()
+for _k in list(ss.keys()):     # બીજા પેજ પર જઈને પાછા આવો તો પણ ભરેલું ફોર્મ રહે
+    if str(_k).startswith(("f_", "m_", "b_")):
+        ss[_k] = ss[_k]
+
+
+# ==================== ફોર્મના સાધનો ====================
+def gu_cb(key, then=None, args=()):
+    """English માં લખ્યું હોય તો ગુજરાતી કરો; એ જ નામ યાદીમાં હોય તો યાદીવાળું જ લો."""
+    v = ss.get(key)
+    if v and ss.get("auto_gu", True) and re.search(r"[A-Za-z]", str(v)):
+        k = guj.rkey(v); names = goods_names() if "descr" in key else place_names() if key in ("f_frm", "f_to", "m_to") else party_names() if key in ("f_consignor", "f_consignee", "b_buyer", "b_shipto") else []
+        ss[key] = next((x for x in names if guj.rkey(x) == k), None) or guj.to_guj(v)
+    if then:
+        then(*args)
+
+
+def combo(box, label, opts, key, ph="પસંદ કરો અથવા નવું લખો", then=None, args=(), g=True, fmt=None):
+    """યાદીમાંથી પસંદ કરો અથવા નવું લખો - એક જ ખાનું. English અક્ષરથી પણ શોધાય."""
+    cur = ss.get(key) or None
+    ss[key] = cur
+    opts = list(opts)
+    if cur and cur not in opts:
+        opts.insert(0, cur)
+    box.selectbox(label, opts, index=None, key=key, accept_new_options=True, placeholder=ph, on_change=gu_cb if g else then,
+                  args=(key, then, args) if g else args, format_func=fmt or (lambda x: f"{x}  ·  {guj.roman(x)}" if re.search(r"[\u0A80-\u0AFF]", str(x)) else str(x)))
+
+
+def gtext(box, label, key, area=False, **kw):
+    (box.text_area if area else box.text_input)(label, key=key, on_change=gu_cb, args=(key,), **kw)
+
+
+def money_txt(x):
+    return f"{round(x, 2):.2f}".rstrip("0").rstrip(".") if x else ""
+
+
+# ==================== ૧. નવી રસીદ ====================
+TXT = ["frm", "to", "consignor", "consignee", "truck", "driver", "driver_mob", "consignor_gst", "consignee_gst", "consignor_mob", "consignee_mob",
+       "rasid", "hamali", "advance", "invoice", "value", "po_no", "remark", "maker"]
+
+
+def f_init(d=None):
+    """ખાલી ફોર્મ, અથવા જૂની રસીદ edit માટે."""
+    d = d or {}
+    for k in TXT:
+        ss["f_" + k] = str(d.get(k) or "")
+    if not d:
+        ss["f_frm"] = cfg("FROM_DEFAULT"); ss["f_rasid"] = cfg("RASID_CHARGE"); ss["f_maker"] = ss.get("last_maker", "")
+    ss["f_lr_no"] = d.get("lr_no") or next_no(lrs(), "lr_no", "LR_START")
+    ss["f_date"] = day(d.get("date")) or today()
+    ss["f_ftype"] = d.get("ftype") if d.get("ftype") in FT else "TOPAY"
+    ss["f_sign"] = bool(d.get("sign", True))
+    items = d.get("items") or []
+    ss["f_n"] = max(1, min(len(items), MAXI))
+    for i in range(MAXI):
+        it = items[i] if i < len(items) else {}
+        for k in ("descr", "nang", "kg", "rate", "amount"):
+            ss[f"f_{k}_{i}"] = str(it.get(k) or "")
+        ss[f"f_runit_{i}"] = it.get("runit") if it.get("runit") in RU else "KG"
+    ofs = split_list("OFFICES")
+    ss["f_time"] = d.get("time") or ""
+    ss["f_office"] = d.get("office") or None if d else (st.query_params.get("office") if st.query_params.get("office") in ofs else ss.get("last_office"))
+    ss["edit_lr"] = d.get("lr_no")
+
+
+def new_lr_cb():
+    if ss.get("f_maker"):
+        ss["last_maker"] = ss["f_maker"]
+    f_init()
+    ss["spoken"] = ""; ss["last_audio"] = None; ss["audio_gen"] = ss.get("audio_gen", 0) + 1
+
+
+def office_cb():
+    """એક વાર પસંદ કરો - આ computer પર પછી એ જ રહે (link bookmark કરો તો કાયમ)."""
+    if ss.get("f_office") and not ss.get("edit_lr"):
+        ss["last_office"] = ss["f_office"]; st.query_params["office"] = ss["f_office"]
+
+
+def edit_cb(d):
+    f_init(d); ss["page"] = "new"
+
+
+def kg_of(t):
+    """'500', '2 ટન', '1.5 MT', '10 મણ' -> કિ.ગ્રા."""
+    t = ed(t).lower(); m = re.search(r"\d[\d,]*\.?\d*|\.\d+", t)
+    if not m:
+        return 0.0
+    f = 1000 if re.search(r"mt\b|ton|tn\b|ટન", t) else 20 if re.search(r"મણ|man\b|mun", t) else 100 if re.search(r"ક્વિ|qtl|quintal", t) else 1
+    return num(m[0]) * f
+
+
+def amt_cb(i):
+    """રકમ = વજન / નંગ x ભાવ."""
+    r = num(ss.get(f"f_rate_{i}"))
+    kg = kg_of(ss.get(f"f_kg_{i}"))
+    if ss.get(f"f_kg_{i}"):
+        ss[f"f_kg_{i}"] = f"{kg:g}" if kg else ""
+    if r:
+        q = {"KG": kg, "MT": kg / 1000, "NANG": num(ss.get(f"f_nang_{i}")), "FIX": 1}[ss.get(f"f_runit_{i}", "KG")]
+        ss[f"f_amount_{i}"] = money_txt(q * r)
+
+
+def party_cb(who):
+    p = parties().get(pkey(ss.get("f_" + who)), {})
+    ss[f"f_{who}_gst"] = p.get("gstin", ""); ss[f"f_{who}_mob"] = p.get("mob", "")
+
+
+def truck_cb(key):
+    if ss.get(key):
+        ss[key] = tnorm(ss[key])
+        pre = key.split("_")[0]
+        last = next((x for x in memos() + lrs() if tnorm(x.get("truck")) == ss[key] and x.get("driver")), None)
+        if last and not ss.get(pre + "_driver"):
+            ss[pre + "_driver"], ss[pre + "_driver_mob"] = last.get("driver", ""), last.get("driver_mob", "")
+
+
+def upper_cb(k):
+    ss[k] = re.sub(r"\s+", "", ed(ss.get(k, ""))).upper()
+
+
+def item_cb(delta):
+    if delta < 0:
+        for k in ("descr", "nang", "kg", "rate", "amount"):
+            ss[f"f_{k}_{ss['f_n'] - 1}"] = ""
+    ss["f_n"] = max(1, min(MAXI, ss["f_n"] + delta))
+
+
+def voice_apply(d):
+    done = []
+    names = party_names(); low = {pkey(x): x for x in names}
+    for k, lab in (("consignor", "મોકલનાર"), ("consignee", "લેનાર"), ("frm", "ક્યાંથી"), ("to", "ગામ"), ("truck", "ટ્રક નં."), ("driver", "ડ્રાઈવર"), ("driver_mob", ""), ("consignor_mob", ""),
+                   ("consignee_mob", ""), ("hamali", "હમાલી"), ("rasid", "રસીદ ચાર્જ"), ("advance", "એડવાન્સ"), ("invoice", "ઇન્વોઇસ"), ("value", "કિંમત"), ("remark", "રીમાર્ક")):
+        v = str(d.get(k) or "").strip()
+        if not v:
+            continue
+        if k in ("consignor", "consignee"):
+            m = difflib.get_close_matches(pkey(v), list(low), n=1, cutoff=0.82)
+            v = low[m[0]] if m else v
+        if k in ("frm", "to"):
+            m = difflib.get_close_matches(v, place_names(), n=1, cutoff=0.8)
+            v = m[0] if m else v
+        if k == "truck":
+            v = tnorm(v)
+        ss["f_" + k] = ed(v) if k in ("driver_mob", "consignor_mob", "consignee_mob", "hamali", "rasid", "advance") else v
+        if k in ("consignor", "consignee"):
+            mob = d.get(k + "_mob"); party_cb(k)
+            if mob:
+                ss[f"f_{k}_mob"] = ed(mob)
+        if lab:
+            done.append(lab)
+    if ss.get("f_truck") and d.get("truck"):
+        truck_cb("f_truck")
+    items = [x for x in (d.get("items") if isinstance(d.get("items"), list) else []) if isinstance(x, dict) and any(x.get(k) for k in ("descr", "nang", "kg"))][:MAXI]
+    if items:
+        ss["f_n"] = len(items); done.append(f"માલ ({len(items)})")
+        for i in range(MAXI):
+            it = items[i] if i < len(items) else {}
+            for k in ("descr", "nang", "kg", "rate"):
+                ss[f"f_{k}_{i}"] = str(it.get(k) or "") if k == "descr" else ed(it.get(k) or "")
+            ss[f"f_amount_{i}"] = ""; ss[f"f_runit_{i}"] = it.get("runit") if it.get("runit") in RU else "KG"
+            amt_cb(i)
+    if d.get("ftype") in FT:
+        ss["f_ftype"] = d["ftype"]; done.append("ભાડું પ્રકાર")
+    if day(d.get("date")):
+        ss["f_date"] = day(d["date"])
+    return done
+
+
+def voice_cb():
+    g = ss.get("audio_gen", 0); up, mic = ss.get(f"upl_{g}"), ss.get(f"mic_{g}"); src = up or mic
+    text = str(ss.get("spoken") or "").strip()
+    try:
+        if not ai.ready():
+            flash("ai", "error", "API key મળી નથી. secrets.toml માં GEMINI_API_KEY નાખો. ત્યાં સુધી ફોર્મ હાથે ભરી શકાય છે."); return
+        if src is not None:
+            data = src.getvalue(); h = hashlib.md5(data).hexdigest()
+            if ss.get("last_audio") != h or not text:
+                ext = src.name.rsplit(".", 1)[-1].lower() if up else "wav"
+                ss["spoken"] = text = ai.transcribe(data, ai.MIME.get(ext, "audio/wav"), "voice." + ("ogg" if ext in ("opus", "oga") else ext)); ss["last_audio"] = h
+        if not text:
+            flash("ai", "warning", "પહેલાં બોલો, ઓડિયો ફાઈલ આપો અથવા લખો."); return
+        done = voice_apply(ai.extract(text))
+        flash("ai", "success", "ભરાયું: " + ", ".join(done) + ". તપાસીને સેવ કરો.") if done else flash("ai", "warning", "કોઈ વિગત મળી નહીં. ફરી બોલો અથવા હાથે ભરો.")
+    except Exception as e:
+        flash("ai", "error", f"ભૂલ: {e}")
+
+
+def form_lr():
+    d = {k: re.sub(r"\s+", " ", str(ss.get("f_" + k) or "")).strip() for k in TXT}
+    d["truck"] = tnorm(d["truck"])
+    for k in ("rasid", "hamali", "advance", "driver_mob", "consignor_mob", "consignee_mob"):
+        d[k] = ed(d[k])
+    d.update(lr_no=nokey(ss["f_lr_no"]), date=str(ss["f_date"]), ftype=ss["f_ftype"], sign=bool(ss["f_sign"]), items=[], office=ss.get("f_office") or "", time=ss.get("f_time") or ("" if ss.get("edit_lr") else now_t()))
+    for i in range(ss["f_n"]):
+        it = {k: str(ss.get(f"f_{k}_{i}") or "").strip() for k in ("descr", "nang", "kg", "rate", "amount")}
+        for k in ("nang", "rate", "amount"):
+            it[k] = ed(it[k])
+        it["kg"] = f"{kg_of(it['kg']):g}" if kg_of(it["kg"]) else ""
+        if any(it.values()):
+            d["items"].append({**it, "runit": ss.get(f"f_runit_{i}", "KG")})
+    d["total"] = round(sum(num(i["amount"]) for i in d["items"]) + num(d["rasid"]) + num(d["hamali"]), 2)
+    return d
+
+
+def save_lr(d, then=None):
+    """સેવ / અપડેટ. then: 'print' | ('wa', નંબર)"""
+    no = d["lr_no"]; editing = ss.get("edit_lr") == no
+    try:
+        if editing:     # મેમો / બિલની કડી જળવાય; મેમોમાં હોય તો ટ્રક મેમોની જ રહે
+            old = store.get("L:" + no) or {}
+            keep = {k: old.get(k, "") for k in ("memo_no", "memo_date", "bill_no")}
+            if old.get("memo_no"):
+                keep.update({k: old.get(k, "") for k in ("truck", "driver", "driver_mob")})
+            store.put("L:" + no, {**d, **keep})
+        else:
+            store.put("L:" + no, {**d, "memo_no": "", "memo_date": "", "bill_no": ""}, new=True)
+        ss["edit_lr"] = no; ss["f_time"] = d["time"]
+        party_save([{"name": d[w], "gstin": d[w + "_gst"], "mob": d[w + "_mob"]} for w in ("consignor", "consignee")])
+        flash("lr", "success", f"રસીદ {no} {'અપડેટ' if editing else 'સેવ'} થઈ ગઈ.")
+        if then == "print":
+            ss["do_print"] = "lr"
+        elif then:
+            try:
+                wa_send(lr_pdf(d), lr_name(d), then[1], lr_text(d)); flash("lr", "success", f"રસીદ {no} સેવ થઈ અને WhatsApp પર {wa_no(then[1])} ને મોકલી.")
+            except Exception as e:
+                flash("lr", "warning", f"રસીદ {no} સેવ થઈ, પણ WhatsApp પર ગઈ નહીં: {e}")
+        return True
+    except Dup:
+        flash("lr", "error", f"રસીદ નં. {no} બીજાએ હમણાં જ બનાવી લીધી છે - આ રસીદ સેવ થઈ નથી (ડાઉનલોડ થયેલી PDF વાપરશો નહીં). નવો નંબર નાખીને ફરી સેવ કરો.")
+    except Exception as e:
+        flash("lr", "error", f"રસીદ સેવ થઈ નથી: {e}")
+    return False
+
+
+def page_new():
+    if "f_lr_no" not in ss:
+        f_init()
+    ed_no = ss.get("edit_lr")
+    if ed_no:
+        st.info(f"✏️ રસીદ {ed_no} ખુલ્લી છે - ફેરફાર કરીને અપડેટ કરો. નવી રસીદ માટે નીચે 'નવી રસીદ' દબાવો.")
+    with st.expander("🎤 બોલીને ભરો", expanded=not ed_no and ai.ready()):
+        g = ss.get("audio_gen", 0)
+        st.audio_input("માઈક દબાવી બોલો, પછી રોકો", key=f"mic_{g}")
+        st.file_uploader("અથવા અવાજની ફાઈલ (WhatsApp voice note, mp3, m4a, wav, ogg)", type=list(ai.MIME), key=f"upl_{g}")
+        st.text_area("અથવા અહીં આખી વિગત લખો", key="spoken", height=70, placeholder="મોકલનાર મદનલાલ, લેનાર જસાણી પ્રોવિઝન, ગારીયાધાર, કરીયાણું 2 દાગીના, 100 કિલો, ભાવ 2 રૂપિયા")
+        st.button("🤖 ફોર્મ ભરો", type="primary", width='stretch', on_click=voice_cb)
+    show("ai")
+    st.toggle("English માં લખો તો આપોઆપ ગુજરાતી થાય  (Ramesh → રમેશ)", key="auto_gu", value=ss.get("auto_gu", True))
+    ofs = split_list("OFFICES")
+    if ss.get("f_office") and ss["f_office"] not in ofs:
+        ofs.append(ss["f_office"])
+    st.radio("📍 માલ ક્યાંથી બુક થયો?", ofs, index=None, key="f_office", horizontal=True, on_change=office_cb)
+    c1, c2, c3 = st.columns([1.2, 1.2, 1])
+    c1.text_input("રસીદ નં. (LR No.)", key="f_lr_no", disabled=bool(ed_no))
+    c2.date_input("તારીખ", key="f_date", format="DD-MM-YYYY")
+    c3.text_input("સમય (આપોઆપ)", value=pdfs.tm(ss.get("f_time") or ("" if ed_no else now_t())), disabled=True, help="રસીદ સેવ થાય તે સમય system માંથી આવે છે. પછી સુધારો તો પણ મૂળ સમય જ રહે.")
+    pl = place_names(); c1, c2 = st.columns(2)      # દરેક હાર અલગ - મોબાઈલમાં ક્રમ સાચો રહે
+    combo(c1, "ક્યાંથી (From)", pl, "f_frm"); combo(c2, "ગામનું નામ (To)", pl, "f_to")
+    pn = party_names(); c1, c2 = st.columns(2)
+    combo(c1, "મોકલનાર (Consignor)", pn, "f_consignor", then=party_cb, args=("consignor",))
+    combo(c2, "લેનાર (Consignee)", pn, "f_consignee", then=party_cb, args=("consignee",))
+    st.markdown("**માલની વિગત**")
+    gl = goods_names()
+    for i in range(ss["f_n"]):
+        with st.container(border=True):
+            a, b, c = st.columns([2.6, 1, 1.3])
+            combo(a, f"માલ {D(i + 1)}", gl, f"f_descr_{i}", ph="કરીયાણું, કાપડ...")
+            b.text_input("દાગીના (નંગ)", key=f"f_nang_{i}", on_change=amt_cb, args=(i,))
+            c.text_input("વજન (કિ.ગ્રા.)", key=f"f_kg_{i}", on_change=amt_cb, args=(i,), placeholder="500 / 2 ટન")
+            a, b, c = st.columns(3)
+            a.text_input("ભાવ રૂા.", key=f"f_rate_{i}", on_change=amt_cb, args=(i,))
+            b.selectbox("ભાવ શેના પર", list(RU), key=f"f_runit_{i}", format_func=RU.get, on_change=amt_cb, args=(i,))
+            c.text_input("રકમ રૂા.", key=f"f_amount_{i}", help="ભાવ નાખતાં આપોઆપ આવે. હાથે પણ બદલી શકાય.")
+    a, b = st.columns(2)
+    a.button("➕ બીજો માલ ઉમેરો", width='stretch', on_click=item_cb, args=(1,), disabled=ss["f_n"] >= MAXI)
+    b.button("➖ છેલ્લો માલ કાઢો", width='stretch', on_click=item_cb, args=(-1,), disabled=ss["f_n"] <= 1)
+    a, b, c, e = st.columns(4)
+    a.text_input("રસીદ ચાર્જ રૂા.", key="f_rasid"); b.text_input("હમાલી રૂા.", key="f_hamali")
+    c.selectbox("ભાડું", list(FT), key="f_ftype", format_func=FT.get); e.text_input("એડવાન્સ રૂા.", key="f_advance")
+    in_memo = next((r.get("memo_no") for r in lrs() if r["lr_no"] == ed_no and r.get("memo_no")), "") if ed_no else ""
+    a, b, c = st.columns(3)
+    if in_memo:
+        a.text_input("ટ્રક નં.", value=truck_fmt(ss.get("f_truck")), disabled=True, help=f"આ રસીદ મેમો {in_memo} માં છે. ટ્રક મેમોમાંથી બદલો.")
+        b.text_input("ડ્રાઈવર", value=ss.get("f_driver") or "", disabled=True); c.text_input("મેમો નં.", value=in_memo, disabled=True)
+    else:
+        combo(a, "ટ્રક નં. (પછી પણ ભરી શકાય)", trucks(), "f_truck", ph="GJ03AB1234", then=truck_cb, args=("f_truck",), g=False, fmt=truck_fmt)
+        gtext(b, "ડ્રાઈવરનું નામ", "f_driver"); c.text_input("ડ્રાઈવર મોબાઈલ", key="f_driver_mob")
+    with st.expander("વધારાની વિગત: મોબાઈલ, GSTIN, ઇન્વોઇસ, રીમાર્ક, સહી"):
+        a, b = st.columns(2)
+        for col, w, lab in ((a, "consignor", "મોકલનાર"), (b, "consignee", "લેનાર")):
+            col.text_input(f"{lab} મોબાઈલ", key=f"f_{w}_mob")
+            col.text_input(f"{lab} GSTIN", key=f"f_{w}_gst", on_change=upper_cb, args=(f"f_{w}_gst",), placeholder="એક વાર નાખો, યાદ રહેશે")
+            if ss.get(f"f_{w}_gst") and not GSTIN_RE.match(ss[f"f_{w}_gst"]):
+                col.caption("⚠️ GSTIN બરાબર લાગતો નથી (15 અક્ષર)")
+        a.text_input("ઇન્વોઇસ નં.", key="f_invoice"); b.text_input("માલની કિંમત", key="f_value")
+        a.text_input("PO નં.", key="f_po_no"); gtext(b, "રસીદ બનાવનાર", "f_maker")
+        gtext(st, "રીમાર્ક", "f_remark")
+        st.checkbox("✍️ ડિજીટલ સહી લગાવો (કંપની વિગતમાં સહી અપલોડ કરી હોય તો)", key="f_sign")
+    d = form_lr()
+    st.markdown(f"#### ટોટલ: રૂા. {D(inr(d['total']))}" + (f"  |  બાકી: રૂા. {D(inr(d['total'] - num(d['advance'])))}" if num(d["advance"]) else ""))
+    copy_choice("new")
+    bad = ""
+    if not d["lr_no"]:
+        bad = "રસીદ નં. નાખો."
+    elif not ed_no and any(r["lr_no"] == d["lr_no"] for r in lrs()):
+        bad = f"રસીદ નં. {d['lr_no']} પહેલેથી બની ગઈ છે. બીજો નંબર નાખો."
+    elif not d["office"] and not ed_no:
+        bad = "માલ ક્યાંથી બુક થયો તે ઉપર પસંદ કરો."
+    elif not (d["consignor"] and d["consignee"] and d["to"]):
+        bad = "મોકલનાર, લેનાર અને ગામનું નામ જરૂરી છે."
+    elif not d["items"]:
+        bad = "માલની વિગત ભરો."
+    if bad:
+        st.warning("⚠️ " + bad)
+    pdf = lr_pdf(d); w = "અપડેટ" if ed_no else "સેવ"
+    a, b = st.columns(2)
+    a.download_button(f"💾 {w} + 📄 PDF", pdf, file_name=lr_name(d), mime="application/pdf", type="primary", width='stretch', on_click=save_lr, args=(d,), disabled=bool(bad))
+    b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=save_lr, args=(d, "print"), disabled=bool(bad))
+    if wa_api():
+        to = d["consignee_mob"] or d["consignor_mob"] or cfg("WA_TO")
+        if len(wa_no(to)) >= 10:
+            st.button(f"💾 {w} + 📲 PDF WhatsApp પર મોકલો ({wa_no(to)})", width='stretch', on_click=save_lr, args=(d, ("wa", to)), disabled=bool(bad))
+    show("lr")
+    if ss.pop("do_print", None) == "lr":
+        print_button(pdf, "🖨️ રસીદ પ્રિન્ટ કરો", auto=True)
+    if ed_no:
+        wa_buttons(lr_text(d), [("લેનારને", d["consignee_mob"]), ("મોકલનારને", d["consignor_mob"])])
+        if BILL_ON:
+            st.button("🧾 આ રસીદનું બિલ બનાવો", width='stretch', on_click=open_bill_cb, args=(ed_no,))
+    a, b = st.columns(2)
+    a.button("➕ નવી રસીદ (ફોર્મ સાફ)", width='stretch', on_click=new_lr_cb)
+    try:
+        b.download_button("🔳 QR (PNG)", pdfs.qr_png(lr_qr(d)), file_name=f"{ed(d['lr_no']) or 'LR'}_QR.png", mime="image/png", width='stretch')
+    except Exception:
+        pass
+    preview(pdf, "👁️ રસીદનો પ્રિવ્યૂ", expanded=bool(ed_no))
+
+
+def _set_cfg(k, wk):
+    s = dict(store.kv("settings")); s[k] = ss[wk]; store.kv_set("settings", s)
+
+
+def copy_choice(tag):
+    n = split_list("LR_COPIES")
+    a, b = st.columns(2)
+    k1, k2 = f"cp_{tag}", f"pp_{tag}"
+    ss[k1], ss[k2] = ("all" if cfg("LR_COPY_MODE") == "all" else "1"), ("A4" if cfg("LR_PAPER") == "A4" else "A5")
+    a.radio("કેટલી કોપી?", ["1", "all"], key=k1, horizontal=True, format_func=lambda v: "1 કોપી" if v == "1" else f"{len(n)} કોપી", on_change=_set_cfg, args=("LR_COPY_MODE", k1), help=", ".join(n))
+    b.radio("કાગળ", ["A5", "A4"], key=k2, horizontal=True, format_func=lambda v: "A5 (એક રસીદ)" if v == "A5" else "A4 (બે રસીદ)", on_change=_set_cfg, args=("LR_PAPER", k2))
+
+
+# ==================== ૨. સેવ કરેલી રસીદ ====================
+def lr_label(r):
+    return f"{r['lr_no']} | {fmt_d(r.get('date'))} | {r.get('consignor')} → {r.get('consignee')} | {r.get('to')} | {nangs(r):g} નંગ"
+
+
+def lr_table(rows, extra=()):
+    return pd.DataFrame([{"રસીદ નં.": r["lr_no"], "તારીખ": fmt_d(r.get("date")), "સમય": pdfs.tm(r.get("time")), "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ગામ": r.get("to"), "માલ": goods(r),
+                          "નંગ": f"{nangs(r):g}", "વજન": f"{kgs(r):g}" if kgs(r) else "", "ટોટલ": inr(num(r.get("total"))), "ભાડું": pdfs.FT_SHORT.get(r.get("ftype"), ""),
+                          "વસુલી": inr(recover(r)) if recover(r) else "", "ટ્રક": truck_fmt(r.get("truck")), "મેમો": r.get("memo_no") or "", **({"બિલ": r.get("bill_no") or ""} if BILL_ON else {})} for r in rows])
+
+
+def hay(r):
+    return " ".join(str(r.get(k) or "") for k in ("lr_no", "consignor", "consignee", "frm", "to", "truck", "invoice", "memo_no", "bill_no", "office")).lower()
+
+
+def match(q, text):
+    q = ed(q).strip().lower()
+    return not q or q in ed(text).lower() or q in guj.roman(text).lower() or guj.to_guj(q) in text or (len(tnorm(q)) > 3 and tnorm(q) in tnorm(text))
+
+
+def page_saved():
+    st.caption("ડેટા: " + ("ઓનલાઈન (Supabase) - સુરક્ષિત" if store.online() else "આ કોમ્પ્યુટરની ફાઈલ (lr.db)"))
+    rows = lrs()
+    if not rows:
+        st.info("હજી કોઈ રસીદ સેવ થઈ નથી."); return
+    a, b, c = st.columns([2, 1, 1])
+    ofc = c.selectbox("બુકીંગ", ["બધી"] + split_list("OFFICES"), key="sv_o")
+    q = a.text_input("🔎 શોધો (નંબર, નામ, ગામ, ટ્રક...)", key="sv_q")
+    fl = b.selectbox("બતાવો", ["બધી", "ટ્રકમાં બાકી", "ટ્રકમાં ચડેલી"], key="sv_f")
+    sh = [r for r in rows if match(q, hay(r)) and ofc in ("બધી", r.get("office")) and (fl == "બધી" or bool(r.get("truck")) == (fl == "ટ્રકમાં ચડેલી"))]
+    st.write(f"**{D(len(sh))} રસીદ**")
+    df = lr_table(sh); st.dataframe(df, hide_index=True, width='stretch')
+    if not sh:
+        return
+    r = sh[st.selectbox("રસીદ પસંદ કરો", range(len(sh)), format_func=lambda i: lr_label(sh[i]), key="sv_pick")]
+    a, b = st.columns(2)
+    a.button("✏️ ખોલો / સુધારો", type="primary", width='stretch', on_click=edit_cb, args=(r,))
+    pdf = lr_pdf(r)
+    b.download_button("📄 PDF ડાઉનલોડ", pdf, file_name=lr_name(r), mime="application/pdf", width='stretch')
+    copy_choice("saved")
+    a, b = st.columns(2)
+    with a:
+        print_button(pdf, f"🖨️ રસીદ {r['lr_no']} પ્રિન્ટ")
+    if BILL_ON:
+        b.button("🧾 બિલ જુઓ" if r.get("bill_no") else "🧾 બિલ બનાવો", width='stretch', on_click=open_bill_cb, args=(r["lr_no"],))
+    wa_buttons(lr_text(r), [("લેનારને", r.get("consignee_mob")), ("મોકલનારને", r.get("consignor_mob"))])
+    st.download_button("⬇️ આ યાદી CSV", df.to_csv(index=False).encode("utf-8-sig"), "LR_list.csv", "text/csv")
+    preview(pdf)
+
+
+# ==================== ૩. મેમો (ટ્રીપ સ્લીપ) ====================
+def m_load(no=None):
+    m = next((x for x in memos() if x["no"] == no), None) if no else None
+    m = m or {}
+    ss["m_no"] = m.get("no") or next_no(memos(), "no", "MEMO_START")
+    ss["m_date"] = day(m.get("date")) or today()
+    for k in ("truck", "driver", "driver_mob", "to", "remark"):
+        ss["m_" + k] = m.get(k) or ""
+    ss["m_lrs"] = list(m.get("lrs") or [])
+    ss["m_edit"] = m.get("no")
+    ss["m_centre"] = m.get("to") or None
+
+
+def m_free():
+    """જે રસીદ કોઈ મેમોમાં નથી (અથવા આ જ મેમોમાં છે)."""
+    return [r for r in lrs() if not r.get("memo_no") or r.get("memo_no") == ss.get("m_edit")]
+
+
+def m_add_cb(nos):
+    ss["m_lrs"] = list(dict.fromkeys(ss.get("m_lrs", []) + nos))
+
+
+def m_range_cb():
+    free = {r["lr_no"] for r in m_free()}; want, miss = [], []
+    for part in re.split(r"[,\s]+", ed(ss.get("mr_txt", "")).strip().upper()):
+        m = re.match(r"^(\d+)-(\d+)$", part)
+        nos = [str(n) for n in range(int(m[1]), min(int(m[2]), int(m[1]) + 300) + 1)] if m else [part] if part else []
+        for n in nos:
+            (want if n in free else miss).append(n)
+    m_add_cb(want); ss["mr_txt"] = ""
+    flash("memo", "warning" if miss else "success", f"{len(want)} રસીદ ઉમેરાઈ." + (f" આ મળી નહીં અથવા બીજા મેમોમાં છે: {', '.join(miss[:15])}" if miss else ""))
+
+
+def m_save(m, then=None):
+    new = ss.get("m_edit") != m["no"]
+    try:
+        link_docs("M", "memo_no", m["no"], m, m["lrs"], {"truck": m["truck"], "driver": m["driver"], "driver_mob": m["driver_mob"], "memo_date": m["date"]}, new)
+        ss["m_edit"] = m["no"]; ss["m_goto"] = m["no"]
+        flash("memo", "success", f"મેમો {m['no']} સેવ થયો: {len(m['lrs'])} રસીદ ટ્રક {truck_fmt(m['truck'])} માં ચડી.")
+        if then:
+            ss["do_print"] = "memo"
+    except Dup:
+        flash("memo", "error", f"મેમો નં. {m['no']} પહેલેથી છે - સેવ થયો નથી. બીજો નંબર નાખો.")
+    except Exception as e:
+        flash("memo", "error", f"મેમો સેવ થયો નથી: {e}")
+
+
+def m_delete(no):
+    try:
+        ups = [(f"L:{r['lr_no']}", {**r, "memo_no": "", "memo_date": "", "truck": "", "driver": "", "driver_mob": ""}) for r in lrs(True) if r.get("memo_no") == no]
+        store.put_many(ups); store.delete("M:" + no)
+        m_load(); ss["m_goto"] = "__new__"; flash("memo", "success", f"મેમો {no} કાઢી નાખ્યો. તેની {len(ups)} રસીદ ફરી ટ્રકમાં બાકી છે.")
+    except Exception as e:
+        flash("memo", "error", f"મેમો નીકળ્યો નથી: {e}")
+
+
+def memo_text(m, rows):
+    ls = [f"*{cfg('COMPANY_NAME')}*", f"મેમો નં.: {m['no']}   તા.: {fmt_d(m['date'])}", f"ટ્રક: {truck_fmt(m['truck'])}   ડ્રાઈવર: {m['driver']}", f"ગામ: {m['to']}", ""]
+    ls += [f"{r['lr_no']}: {r.get('consignee')} ({r.get('to')}) - {goods(r)} {nangs(r):g} નંગ" + (f", વસુલી રૂા. {inr(recover(r))}" if recover(r) else "") for r in rows[:40]]
+    ls += ["", f"કુલ {len(rows)} રસીદ, {sum(map(nangs, rows)):g} નંગ, વસુલી રૂા. {inr(sum(map(recover, rows)))}"]
+    u = view_link("memo", m["no"])
+    return "\n".join(ls + ([f"મેમો જુઓ: {u}"] if u else []))
+
+
+def m_tick_cb(no):
+    cur = [n for n in ss.get("m_lrs", []) if n != no]
+    ss["m_lrs"] = cur + [no] if ss.get("mk_" + no) else cur
+
+
+def m_drop_cb(nos):
+    ss["m_lrs"] = [n for n in ss.get("m_lrs", []) if n not in nos]
+
+
+def m_centre_cb():
+    if ss.get("m_centre") not in (None, "*") and not ss.get("m_lrs"):
+        ss["m_to"] = ss["m_centre"]
+
+
+def m_next_cb():
+    """એ જ સેન્ટરની બાકી રસીદ માટે બીજી ટ્રકનો મેમો."""
+    c = ss.get("m_centre"); m_load(); ss["m_centre"] = c; ss["m_goto"] = "__new__"; m_centre_cb()
+
+
+def lr_sort(rows):
+    return sorted(rows, key=lambda r: (len(ed(r["lr_no"])), ed(r["lr_no"])))
+
+
+def m_line(r):
+    q = [f"**{r['lr_no']}**", f"{fmt_d(r.get('date'))[:5]} {pdfs.tm(r.get('time'))}".strip(), f"{r.get('consignor')} → {r.get('consignee')}", f"{goods(r)} **{nangs(r):g} નંગ**"]
+    if recover(r):
+        q.append(f"વસુલી રૂા. {inr(recover(r), False)}")
+    if r.get("office"):
+        q.append(("🏙️ " if pdfs.is_main(r["office"], cfg) else "🟠 ") + r["office"])
+    if r.get("truck") and not r.get("memo_no"):
+        q.append(f"(રસીદમાં ટ્રક {truck_fmt(r['truck'])})")
+    return "  |  ".join(q)
+
+
+def m_tick(r):
+    k = "mk_" + r["lr_no"]; ss[k] = r["lr_no"] in ss["m_lrs"]
+    st.checkbox(m_line(r), key=k, on_change=m_tick_cb, args=(r["lr_no"],))
+
+
+def page_memo():
+    if "m_no" not in ss:
+        m_load()
+    ms = sorted(memos(), key=lambda m: (m.get("date", ""), len(m["no"]), m["no"]), reverse=True)
+    opts = ["__new__"] + [m["no"] for m in ms]; by = {m["no"]: m for m in ms}
+    if "m_goto" in ss:
+        ss["mp_pick"] = ss.pop("m_goto")
+    if ss.get("mp_pick") not in opts:
+        ss["mp_pick"] = "__new__"
+    st.selectbox("નવો મેમો બનાવો અથવા જૂનો ખોલો", opts, key="mp_pick", on_change=lambda: m_load(None if ss["mp_pick"] == "__new__" else ss["mp_pick"]),
+                 format_func=lambda n: "➕ નવો મેમો" if n == "__new__" else f"{n} | {fmt_d(by[n]['date'])} | {truck_fmt(by[n]['truck'])} | {by[n].get('to')} | {len(by[n].get('lrs') or [])} રસીદ")
+    if "msg_memo" in ss:
+        getattr(st, ss["msg_memo"][0])(ss["msg_memo"][1])
+    if ss.get("m_edit"):
+        st.button("➕ આ જ સેન્ટરની બાકી રસીદ બીજી ટ્રકમાં ચડાવો (નવો મેમો)", width='stretch', on_click=m_next_cb)
+
+    # ---- ૧. સેન્ટર ----
+    st.markdown("#### ૧. સેન્ટર પસંદ કરો")
+    fr = lr_sort(m_free()); fby = {r["lr_no"]: r for r in fr}
+    ss["m_lrs"] = [n for n in ss.get("m_lrs", []) if n in fby]
+    names = {guj.rkey(x): x for x in reversed(place_names())}; cnt = {}
+    for r in fr:
+        if not r.get("memo_no"):
+            k = names.get(guj.rkey(r.get("to")), r.get("to") or "-"); cnt[k] = cnt.get(k, 0) + 1
+    cs = ["*"] + sorted(cnt, key=lambda k: -cnt[k]) + [x for x in place_names() if x not in cnt]
+    if ss.get("m_centre") and ss["m_centre"] not in cs:
+        cs.append(ss["m_centre"])
+    ss.setdefault("m_centre", None)
+    a, b = st.columns([1.5, 1])
+    a.selectbox("સેન્ટર (ગામ)", cs, index=None, key="m_centre", on_change=m_centre_cb, placeholder="જેમ કે બોટાદ",
+                format_func=lambda x: f"બધાં સેન્ટર ({sum(cnt.values())} બાકી)" if x == "*" else f"{x}  ·  {guj.roman(x)}   ({cnt.get(x, 0)} બાકી)")
+    ofs = ["બધી"] + split_list("OFFICES")
+    of = b.radio("ક્યાંથી બુક થયેલ?", ofs, key="mr_of", horizontal=True)
+    cen = ss["m_centre"]; ck = guj.rkey(cen) if cen else ""
+    in_c = lambda r: cen == "*" or guj.rkey(r.get("to")) == ck
+
+    # ---- ૨. રસીદ ----
+    st.markdown("#### ૨. ટ્રકમાં ચડાવવાની રસીદ પર ✓ કરો")
+    if not cen:
+        st.info("ઉપર સેન્ટર પસંદ કરો એટલે તેની બાકી બધી રસીદ અહીં આવશે.")
+    else:
+        q = st.text_input("🔎 આ યાદીમાં શોધો", key="mr_q", placeholder="નંબર / નામ / માલ") if len(fr) > 15 else ""
+        vis = [r for r in fr if in_c(r) and (of == "બધી" or r.get("office") == of) and match(q, hay(r) + " " + goods(r))]
+        nos = [r["lr_no"] for r in vis]
+        if vis:
+            a, b = st.columns(2)
+            a.button(f"☑️ બધી પસંદ કરો ({D(len(nos))})", width='stretch', on_click=m_add_cb, args=(nos,))
+            b.button("⬜ બધી કાઢો", width='stretch', on_click=m_drop_cb, args=(nos,))
+            with st.container(height=min(430, 60 + 44 * len(vis)), border=True):
+                for r in vis[:200]:
+                    m_tick(r)
+            if len(vis) > 200:
+                st.caption(f"પહેલી 200 દેખાય છે (કુલ {len(vis)}). બાકીની માટે ઉપર શોધો.")
+        else:
+            st.info("આ સેન્ટરની કોઈ રસીદ ચડાવવાની બાકી નથી.")
+    oth = [fby[n] for n in ss["m_lrs"] if not (cen and in_c(fby[n]) and of in ("બધી", fby[n].get("office")))]
+    if oth:
+        st.caption("આ મેમોમાં બીજી પસંદ કરેલી રસીદ:")
+        with st.container(border=True):
+            for r in oth:
+                if not cen or r not in vis:
+                    m_tick(r)
+    with st.expander("નંબર લખીને ઉમેરો"):
+        a, b = st.columns([3, 1], vertical_alignment="bottom")
+        a.text_input("રસીદ નંબર", key="mr_txt", placeholder="10799-10815, 10820")
+        b.button("ઉમેરો", width='stretch', on_click=m_range_cb)
+    rows = [fby[n] for n in ss["m_lrs"]]
+    a, b, c, e = st.columns(4)
+    a.metric("રસીદ", D(len(rows))); b.metric("નંગ", D(f"{sum(map(nangs, rows)):g}")); c.metric("વજન કિ.", D(f"{sum(map(kgs, rows)):g}")); e.metric("વસુલી રૂા.", D(inr(sum(map(recover, rows)), False)))
+
+    # ---- ૩. ટ્રક ----
+    st.markdown("#### ૩. કઈ ટ્રકમાં?")
+    a, b = st.columns(2)
+    combo(a, "ટ્રક નં.", trucks(), "m_truck", ph="GJ03AB1234", then=truck_cb, args=("m_truck",), g=False, fmt=truck_fmt)
+    combo(b, "ગામ (મેમો પર છપાશે)", place_names(), "m_to")
+    a, b = st.columns(2)
+    gtext(a, "ડ્રાઈવરનું નામ", "m_driver"); b.text_input("ડ્રાઈવર મોબાઈલ", key="m_driver_mob")
+    a, b = st.columns(2)
+    a.text_input("મેમો નં.", key="m_no", disabled=bool(ss.get("m_edit"))); b.date_input("તારીખ", key="m_date", format="DD-MM-YYYY")
+    gtext(st, "નોંધ (મેમો પર છપાશે)", "m_remark")
+    m = {"no": nokey(ss["m_no"]), "date": str(ss["m_date"]), "truck": tnorm(ss.get("m_truck")), "driver": str(ss.get("m_driver") or "").strip(), "driver_mob": ed(ss.get("m_driver_mob")).strip(),
+         "to": str(ss.get("m_to") or "").strip(), "remark": str(ss.get("m_remark") or "").strip(), "lrs": list(ss["m_lrs"])}
+    bad = "ઓછામાં ઓછી એક રસીદ પસંદ કરો." if not rows else "ટ્રક નં. નાખો." if not m["truck"] else "મેમો નં. નાખો." if not m["no"] else \
+        f"મેમો નં. {m['no']} પહેલેથી છે." if not ss.get("m_edit") and m["no"] in by else ""
+    if bad:
+        st.warning("⚠️ " + bad)
+    pdf = memo_pdf(m, rows); w = "અપડેટ" if ss.get("m_edit") else "સેવ"
+    a, b = st.columns(2)
+    a.download_button(f"💾 {w} + 📄 મેમો PDF", pdf, file_name=fname("Memo", m["no"], m["truck"], fmt_d(m["date"])) + ".pdf", mime="application/pdf", type="primary", width='stretch',
+                      on_click=m_save, args=(m,), disabled=bool(bad))
+    b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=m_save, args=(m, True), disabled=bool(bad))
+    show("memo")
+    if ss.pop("do_print", None) == "memo":
+        print_button(pdf, "🖨️ મેમો પ્રિન્ટ કરો", auto=True)
+    if ss.get("m_edit"):
+        wa_buttons(memo_text(m, rows), [("ડ્રાઈવરને", m["driver_mob"])])
+        a, b = st.columns(2)
+        if rows:
+            a.download_button("📄 આ મેમોની બધી રસીદ એક PDF માં", lr_pdf(rows), file_name=f"LR_Memo_{ed(m['no'])}.pdf", mime="application/pdf", width='stretch')
+        with b.popover("🗑️ મેમો કાઢી નાખો", width='stretch'):
+            st.write("મેમો નીકળી જશે, રસીદો રહેશે અને ફરી 'ટ્રકમાં બાકી' થશે.")
+            st.button("હા, કાઢી નાખો", on_click=m_delete, args=(ss["m_edit"],))
+    # ---- કઈ રસીદ કઈ ટ્રકમાં ----
+    if cen:
+        g = {}
+        for r in lr_sort(lrs()):
+            if r.get("memo_no") and in_c(r):
+                g.setdefault((load_date(r), r["memo_no"], r.get("truck")), []).append(r)
+        if g:
+            st.markdown(f"#### 🚛 {'બધાં સેન્ટર' if cen == '*' else cen}: કઈ રસીદ કઈ ટ્રકમાં ચડી")
+            st.dataframe(pd.DataFrame([{"ટ્રક નં.": truck_fmt(k[2]), "તારીખ": fmt_d(k[0]), "મેમો": k[1], "રસીદ": len(v), "નંગ": f"{sum(map(nangs, v)):g}", "રસીદ નંબર": ", ".join(r["lr_no"] for r in v)}
+                                       for k, v in sorted(g.items(), key=lambda x: (x[0][0], len(x[0][1]), x[0][1]), reverse=True)[:30]]), hide_index=True, width='stretch')
+    preview(pdf, "👁️ મેમોનો પ્રિવ્યૂ", expanded=bool(ss.get("m_edit")))
+
+
+# ==================== ૪. ટ્રક રિપોર્ટ ====================
+def page_truck():
+    rows = [r for r in lrs() if r.get("truck")]
+    st.caption("ટ્રક નંબર પસંદ કરો - તેમાં જેટલી રસીદનો માલ ચડ્યો છે તે બધું દેખાશે.")
+    if not rows:
+        st.info("હજી કોઈ રસીદમાં ટ્રક નંબર નથી. મેમો બનાવો એટલે ટ્રક આપોઆપ જોડાઈ જશે."); return
+    cnt = {}
+    for r in rows:
+        t = tnorm(r["truck"]); c = cnt.setdefault(t, [0, 0, 0, 0, ""]); c[0] += 1; c[1] += nangs(r); c[2] += kgs(r); c[3] += recover(r); c[4] = max(c[4], load_date(r))
+    order = sorted(cnt, key=lambda t: cnt[t][4], reverse=True)
+    t = st.selectbox("🚛 ટ્રક નં.", order, index=None, key="tr_no", placeholder="ટ્રક નંબર લખો અથવા પસંદ કરો", format_func=lambda x: f"{truck_fmt(x)}   ({cnt[x][0]} રસીદ, છેલ્લે {fmt_d(cnt[x][4])})   {x}")
+    if not t:
+        st.markdown("**બધી ટ્રક**")
+        st.dataframe(pd.DataFrame([{"ટ્રક નં.": truck_fmt(x), "રસીદ": cnt[x][0], "નંગ": f"{cnt[x][1]:g}", "વજન (કિ.)": f"{cnt[x][2]:g}", "વસુલી રૂા.": inr(cnt[x][3]), "છેલ્લું લોડીંગ": fmt_d(cnt[x][4])} for x in order]),
+                     hide_index=True, width='stretch')
+        return
+    allr = truck_select(t)
+    mode = st.radio("શું જોવું છે?", ["last", "trip", "date", "all"], horizontal=True, key="tr_mode",
+                    format_func={"last": "છેલ્લી ટ્રીપ", "trip": "ટ્રીપ / મેમો પસંદ કરો", "date": "તારીખ પ્રમાણે", "all": "બધું"}.get)
+    trips = sorted({(r["ld"], str(r.get("memo_no") or "")) for r in allr}, reverse=True)
+    if mode == "last":
+        sel = [r for r in allr if (r["ld"], str(r.get("memo_no") or "")) == trips[0]]
+    elif mode == "trip":
+        tp = st.selectbox("ટ્રીપ", trips, format_func=lambda x: f"{fmt_d(x[0])}" + (f" | મેમો {x[1]}" if x[1] else " | મેમો વગર"), key=f"tr_trip_{t}")
+        sel = [r for r in allr if (r["ld"], str(r.get("memo_no") or "")) == tp]
+    elif mode == "date":
+        a, b = st.columns(2)
+        d1 = a.date_input("ક્યારથી", value=today().replace(day=1), format="DD-MM-YYYY", key="tr_d1"); d2 = b.date_input("ક્યાં સુધી", value=today(), format="DD-MM-YYYY", key="tr_d2")
+        sel = [r for r in allr if str(d1) <= r["ld"] <= str(d2)]
+    else:
+        sel = allr
+    vs = uniq(r.get("to") for r in sel)
+    if len(vs) > 1:
+        v = st.selectbox("ગામ", ["બધાં ગામ"] + vs, key="tr_v")
+        sel = [r for r in sel if v == "બધાં ગામ" or pkey(r.get("to")) == pkey(v)]
+    if not sel:
+        st.info("આ સમયમાં આ ટ્રકમાં કોઈ માલ ચડ્યો નથી."); return
+    a, b, c, e = st.columns(4)
+    a.metric("રસીદ", D(len(sel))); b.metric("નંગ", D(f"{sum(map(nangs, sel)):g}")); c.metric("વજન કિ.", D(f"{sum(map(kgs, sel)):g}")); e.metric("વસુલી રૂા.", D(inr(sum(map(recover, sel)), False)))
+    drv = driver_of(sel)
+    if drv:
+        st.write("ડ્રાઈવર: **" + drv + "**")
+    st.dataframe(pd.DataFrame([{"રસીદ નં.": r["lr_no"], "લોડ તારીખ": fmt_d(r["ld"]), "મેમો": r.get("memo_no") or "", "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ગામ": r.get("to"),
+                                "માલ": goods(r), "નંગ": f"{nangs(r):g}", "વજન": f"{kgs(r):g}" if kgs(r) else "", "વસુલી": inr(recover(r)) if recover(r) else pdfs.FT_SHORT.get(r.get("ftype"), "")} for r in sel]),
+                 hide_index=True, width='stretch')
+    d1, d2 = min(r["ld"] for r in sel), max(r["ld"] for r in sel); per = fmt_d(d1) if d1 == d2 else f"{fmt_d(d1)} થી {fmt_d(d2)}"
+    pdf = pdfs.make_truck(t, sorted(sel, key=lambda r: (r.get("to") or "", r["ld"], r["lr_no"])), per, cfg, drv)
+    x = excel.book(cfg, [("ટ્રક રિપોર્ટ", f"ટ્રક નં. {truck_fmt(t)} - લોડ થયેલ માલ ({per})" + (f"   ડ્રાઈવર: {drv}" if drv else ""),
+                          [("ક્રમ", 7, "c"), ("રસીદ નં.", 11, "c"), ("લોડ તારીખ", 13, "d"), ("મેમો નં.", 10, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 28, "l"), ("લેનાર", 28, "l"), ("ગામ", 16, "l"), ("માલની વિગત", 26, "l"), ("નંગ", 9, "n"),
+                           ("વજન (કિ.ગ્રા.)", 13, "n"), ("ટોટલ રૂા.", 13, "m"), ("ભાડું", 10, "c"), ("વસુલી રૂા.", 13, "m")],
+                          [[i + 1, r["lr_no"], day(r["ld"]) or r["ld"], r.get("memo_no") or "", r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("to"), goods(r), nangs(r), kgs(r), num(r.get("total")),
+                            pdfs.FT_SHORT.get(r.get("ftype"), ""), recover(r)] for i, r in enumerate(sel)], True)])
+    a, b, c = st.columns(3)
+    fn = f"Truck_{t}_{fmt_d(d2)}"
+    a.download_button("📄 PDF રિપોર્ટ", pdf, file_name=fn + ".pdf", mime="application/pdf", type="primary", width='stretch')
+    b.download_button("📥 Excel રિપોર્ટ", x, file_name=fn + ".xlsx", mime=XLSX, width='stretch')
+    with c:
+        print_button(pdf, "🖨️ પ્રિન્ટ")
+    u = view_link("truck", f"{t}~{d1}~{d2}")
+    wa_buttons("\n".join([f"*{cfg('COMPANY_NAME')}*", f"ટ્રક {truck_fmt(t)} - {per}"] + [f"{r['lr_no']}: {r.get('consignee')} ({r.get('to')}) - {goods(r)} {nangs(r):g} નંગ" for r in sel[:40]] +
+                         [f"કુલ {len(sel)} રસીદ, {sum(map(nangs, sel)):g} નંગ, વસુલી રૂા. {inr(sum(map(recover, sel)))}"] + ([f"રિપોર્ટ જુઓ: {u}"] if u and mode != "trip" else [])))
+    preview(pdf)
+
+
+# ==================== ૫. બિલ ====================
+def bill_line(r):
+    its = r.get("items") or []
+    one = its[0] if len(its) == 1 and num(its[0].get("rate")) else {}
+    q = {"KG": f"{num(one.get('kg')):g} કિ.", "MT": f"{num(one.get('kg')):g} કિ.", "NANG": f"{num(one.get('nang')):g} નંગ"}.get(one.get("runit")) if one else None
+    return {"lr_no": r["lr_no"], "date": r.get("date"), "descr": f"{r.get('frm')} થી {r.get('to')} - {r.get('consignee')} - {goods(r)}",
+            "qty": q or f"{nangs(r):g} નંગ", "rate": f"{one['rate']}/{RU[one['runit']]}".replace("/૧ ", "/").replace("/ફિક્સ", " ફિક્સ") if one else "", "amount": money_txt(num(r.get("total")))}
+
+
+BK = ["inv_no", "buyer", "buyer_addr", "buyer_gstin", "shipto", "ship_addr", "ship_gstin", "vehicle", "dest", "order", "ref", "hsn", "remarks"]
+
+
+def b_load(b=None, lr=None):
+    b = b or {}
+    for k in BK:
+        ss["b_" + k] = str(b.get(k) or "")
+    ss["b_inv_no"] = b.get("inv_no") or next_no(bills(), "inv_no", "BILL_START", cfg("BILL_PREFIX"))
+    ss["b_inv_date"] = day(b.get("inv_date")) or today()
+    ss["b_hsn"] = b.get("hsn") or "996791"; ss["b_tax"] = b.get("tax") if b.get("tax") in TAX else "NONE"
+    ss["b_state"] = b.get("buyer_state") if b.get("buyer_state") in STATES else "24"
+    ss["b_same"] = bool(b.get("ship_same", True)); ss["b_sign"] = bool(b.get("sign", True)); ss["b_who"] = b.get("who") or "consignor"
+    ss["b_edit"] = b.get("inv_no"); ss["b_lrs"] = list(b.get("lrs") or ([lr] if lr else []))
+    for x in b.get("lines") or []:
+        b_line_state(x)
+    if lr:
+        r = next((x for x in lrs() if x["lr_no"] == lr), None)
+        if r:
+            ss["b_who"] = "consignee" if r.get("ftype") == "TOPAY" else "consignor"
+            b_line_state(bill_line(r)); b_who_cb(); b_lrs_cb()
+
+
+def b_line_state(x):
+    for k in ("descr", "qty", "rate", "amount"):
+        ss[f"b_l{k}_{x['lr_no']}"] = str(x.get(k) or "")
+
+
+def b_lrs_cb():
+    by = {r["lr_no"]: r for r in lrs()}; rs = [by[n] for n in ss.get("b_lrs", []) if n in by]
+    for r in rs:
+        if f"b_ldescr_{r['lr_no']}" not in ss:
+            b_line_state(bill_line(r))
+    ss["b_vehicle"] = ", ".join(uniq(truck_fmt(r.get("truck")) for r in rs)); ss["b_dest"] = ", ".join(uniq(r.get("to") for r in rs))
+    if rs and not ss.get("b_buyer"):
+        b_who_cb()
+
+
+def b_party_cb(pre="buyer"):
+    p = parties().get(pkey(ss.get("b_buyer" if pre == "buyer" else "b_shipto")))
+    if p:
+        ss[f"b_{pre}_addr"] = p.get("addr", ""); ss[f"b_{pre}_gstin"] = p.get("gstin", "")
+        if pre == "buyer":
+            ss["b_tax"] = p.get("tax") if p.get("tax") in TAX else ss["b_tax"]
+            ss["b_state"] = p.get("state") if p.get("state") in STATES else ss["b_state"]
+
+
+def b_who_cb():
+    r = next((x for x in lrs() if x["lr_no"] in ss.get("b_lrs", [])[:1]), None)
+    if r and ss["b_who"] != "other":
+        ss["b_buyer"] = r.get(ss["b_who"], ""); ss["b_buyer_addr"] = ""; ss["b_buyer_gstin"] = r.get(ss["b_who"] + "_gst", ""); b_party_cb(); b_gst_cb()
+
+
+def b_gst_cb():
+    upper_cb("b_buyer_gstin")
+    if ss["b_buyer_gstin"][:2] in STATES:
+        ss["b_state"] = ss["b_buyer_gstin"][:2]
+
+
+def open_bill_cb(lr_no):
+    r = next((x for x in lrs() if x["lr_no"] == lr_no), {})
+    b = next((x for x in bills() if x["inv_no"] == r.get("bill_no")), None)
+    b_load(b) if b else b_load(lr=lr_no)
+    ss["page"] = "bill"
+
+
+def b_save(b, then=None):
+    new = ss.get("b_edit") != b["inv_no"]
+    try:
+        link_docs("B", "bill_no", b["inv_no"], b, b["lrs"], {}, new)
+        ss["b_edit"] = b["inv_no"]
+        party_save([{"name": b["buyer"], "gstin": b["buyer_gstin"], "addr": b["buyer_addr"], "state": b["buyer_state"], "tax": b["tax"]}] +
+                   ([] if b["ship_same"] else [{"name": b["shipto"], "gstin": b["ship_gstin"], "addr": b["ship_addr"]}]))
+        flash("bill", "success", f"બિલ {b['inv_no']} સેવ થયું.")
+        if then:
+            ss["do_print"] = "bill"
+    except Dup:
+        flash("bill", "error", f"બિલ નં. {b['inv_no']} પહેલેથી છે - સેવ થયું નથી.")
+    except Exception as e:
+        flash("bill", "error", f"બિલ સેવ થયું નથી: {e}")
+
+
+def page_bill():
+    if "b_inv_no" not in ss:
+        b_load()
+    if ss.get("b_edit"):
+        st.info(f"✏️ બિલ {ss['b_edit']} ખુલ્લું છે."); st.button("➕ નવું બિલ", on_click=b_load)
+    fr = {r["lr_no"]: r for r in lrs() if not r.get("bill_no") or r.get("bill_no") == ss.get("b_edit")}
+    if not fr:
+        st.info("બિલ બાકી હોય એવી કોઈ રસીદ નથી."); return
+    ss["b_lrs"] = [n for n in ss.get("b_lrs", []) if n in fr]
+    st.multiselect("કઈ રસીદનું બિલ? (એક કે વધુ)", list(fr), key="b_lrs", on_change=b_lrs_cb, format_func=lambda n: lr_label(fr[n]) + f" | રૂા. {inr(num(fr[n].get('total')))}", placeholder="રસીદ પસંદ કરો")
+    sel = ss["b_lrs"]
+    a, b = st.columns(2)
+    a.text_input("બિલ નં.", key="b_inv_no", disabled=bool(ss.get("b_edit"))); b.date_input("બિલ તારીખ", key="b_inv_date", format="DD-MM-YYYY")
+    st.radio("બિલ કોના નામે?", ["consignor", "consignee", "other"], key="b_who", horizontal=True, on_change=b_who_cb, format_func={"consignor": "મોકલનાર", "consignee": "લેનાર", "other": "બીજી પાર્ટી"}.get)
+    combo(st, "પાર્ટીનું નામ", party_names(), "b_buyer", then=b_party_cb)
+    gtext(st, "સરનામું", "b_buyer_addr", area=True, height=70)
+    a, b = st.columns(2)
+    a.text_input("GSTIN", key="b_buyer_gstin", on_change=b_gst_cb); b.selectbox("રાજ્ય", list(STATES), key="b_state", format_func=lambda k: f"{STATES[k]} ({k})")
+    st.radio("GST", list(TAX), key="b_tax", format_func=TAX.get, horizontal=True, help="RCM 5%: ટેક્ષની વિગત છપાશે પણ કુલ રકમમાં ઉમેરાશે નહીં.")
+    if sel:
+        st.markdown("**બિલની લીટીઓ** (રકમ બદલી શકાય)")
+    for n in sel:
+        if f"b_ldescr_{n}" not in ss:
+            b_line_state(bill_line(fr[n]))
+        with st.container(border=True):
+            st.text_input(f"રસીદ {n} - વિગત", key=f"b_ldescr_{n}")
+            a, b, c = st.columns(3)
+            a.text_input("જથ્થો", key=f"b_lqty_{n}"); b.text_input("ભાવ", key=f"b_lrate_{n}"); c.text_input("રકમ રૂા.", key=f"b_lamount_{n}")
+    with st.expander("વધારાની વિગત: માલનું સ્થળ, ઓર્ડર નં., HSN, નોંધ"):
+        st.checkbox("માલ પણ આ જ પાર્ટીને મોકલવાનો છે", key="b_same")
+        if not ss["b_same"]:
+            combo(st, "માલ મોકલવાની પાર્ટી", party_names(), "b_shipto", then=b_party_cb, args=("ship",)); gtext(st, "તેનું સરનામું", "b_ship_addr"); st.text_input("તેનો GSTIN", key="b_ship_gstin")
+        a, b = st.columns(2)
+        a.text_input("ટ્રક નં.", key="b_vehicle"); b.text_input("ગામ", key="b_dest"); a.text_input("ઓર્ડર નં.", key="b_order"); b.text_input("સંદર્ભ (Reference)", key="b_ref")
+        a.text_input("HSN/SAC", key="b_hsn"); gtext(b, "નોંધ", "b_remarks"); st.checkbox("✍️ ડિજીટલ સહી", key="b_sign")
+    bl = {k: str(ss.get("b_" + k) or "").strip() for k in BK}
+    bl.update(inv_no=nokey(bl["inv_no"]), inv_date=str(ss["b_inv_date"]), tax=ss["b_tax"], buyer_state=ss["b_state"], ship_same=ss["b_same"], sign=ss["b_sign"], who=ss["b_who"], lrs=list(sel),
+              lines=[{"lr_no": n, "date": fr[n].get("date"), **{k: str(ss.get(f"b_l{k}_{n}") or "").strip() for k in ("descr", "qty", "rate", "amount")}} for n in sel])
+    rate, igst, amt, tax = pdfs.bill_calc(bl, cfg)
+    st.markdown(f"#### બિલ કુલ: રૂા. {D(inr(amt))}" + (f"   ({'IGST' if igst else 'CGST+SGST'} 5% RCM: રૂા. {D(inr(tax))} - કુલમાં નથી)" if rate else ""))
+    bad = "રસીદ પસંદ કરો." if not sel else "બિલ નં. નાખો." if not bl["inv_no"] else "પાર્ટીનું નામ નાખો." if not bl["buyer"] else \
+        f"બિલ નં. {bl['inv_no']} પહેલેથી છે." if not ss.get("b_edit") and any(x["inv_no"] == bl["inv_no"] for x in bills()) else ""
+    if bad:
+        st.warning("⚠️ " + bad)
+    else:
+        pdf = bill_pdf(bl); w = "અપડેટ" if ss.get("b_edit") else "સેવ"
+        a, b = st.columns(2)
+        a.download_button(f"💾 {w} + 📄 બિલ PDF", pdf, file_name=fname("Bill", bl["inv_no"].replace("/", "-"), bl["buyer"]) + ".pdf", mime="application/pdf", type="primary", width='stretch', on_click=b_save, args=(bl,))
+        b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=b_save, args=(bl, True))
+        if ss.pop("do_print", None) == "bill":
+            print_button(pdf, "🖨️ બિલ પ્રિન્ટ કરો", auto=True)
+        if ss.get("b_edit"):
+            wa_buttons(bill_text(bl), [("પાર્ટીને", parties().get(pkey(bl["buyer"]), {}).get("mob"))])
+        preview(pdf, "👁️ બિલનો પ્રિવ્યૂ")
+    show("bill")
+
+
+def bill_text(b):
+    u = view_link("bill", b["inv_no"])
+    return "\n".join([f"*{cfg('COMPANY_NAME')}*", f"બિલ નં.: {b['inv_no']}   તા.: {fmt_d(b['inv_date'])}", f"પાર્ટી: {b['buyer']}", f"રસીદ: {', '.join(b['lrs'])}",
+                      f"કુલ: રૂા. {inr(sum(num(x['amount']) for x in b['lines']))}"] + ([f"બિલ જુઓ: {u}"] if u else []))
+
+
+def period_pick(tag, dates, default_all=True):
+    ds = [x for x in map(day, dates) if x]
+    a, b = st.columns(2)
+    d1 = a.date_input("ક્યારથી", value=min(ds + [today()]) if default_all else today().replace(day=1), format="DD-MM-YYYY", key=tag + "_1")
+    d2 = b.date_input("ક્યાં સુધી", value=max(ds + [today()]), format="DD-MM-YYYY", key=tag + "_2")
+    return str(d1), str(d2)
+
+
+def page_bills():
+    rows = bills()
+    if not rows:
+        st.info("હજી કોઈ બિલ સેવ થયું નથી."); return
+    q = st.text_input("🔎 શોધો (બિલ નં., પાર્ટી, GSTIN, રસીદ, ટ્રક)", key="sb_q"); d1, d2 = period_pick("sb", [r.get("inv_date") for r in rows])
+    sh = [b for b in rows if d1 <= b.get("inv_date", "") <= d2 and match(q, " ".join([b["inv_no"], b["buyer"], b.get("buyer_gstin", ""), " ".join(b.get("lrs") or []), b.get("vehicle", "")]))]
+    tot = [pdfs.bill_calc(b, cfg) for b in sh]
+    st.write(f"**{D(len(sh))} બિલ  |  કુલ રૂા. {D(inr(sum(t[2] for t in tot)))}**")
+    if not sh:
+        return
+    st.dataframe(pd.DataFrame([{"બિલ નં.": b["inv_no"], "તારીખ": fmt_d(b["inv_date"]), "પાર્ટી": b["buyer"], "GSTIN": b.get("buyer_gstin"), "રસીદ": ", ".join(b.get("lrs") or []), "રકમ": inr(t[2]), "RCM ટેક્ષ": inr(t[3]) if t[3] else ""}
+                               for b, t in zip(sh, tot)]), hide_index=True, width='stretch')
+    b = sh[st.selectbox("બિલ પસંદ કરો", range(len(sh)), key="sb_pick", format_func=lambda i: f"{sh[i]['inv_no']} | {sh[i]['buyer']} | રૂા. {inr(tot[i][2])}")]
+    pdf = bill_pdf(b); x, y, z = st.columns(3)
+    x.button("✏️ ખોલો / સુધારો", type="primary", width='stretch', on_click=lambda: (b_load(b), ss.update(page="bill")))
+    y.download_button("📄 PDF", pdf, file_name=fname("Bill", b["inv_no"].replace("/", "-"), b["buyer"]) + ".pdf", mime="application/pdf", width='stretch')
+    with z:
+        print_button(pdf, "🖨️ પ્રિન્ટ")
+    wa_buttons(bill_text(b), [("પાર્ટીને", parties().get(pkey(b["buyer"]), {}).get("mob"))])
+    preview(pdf)
+
+
+# ==================== ૭. પાર્ટી ====================
+def pt_load():
+    p = parties().get(ss.get("pt_pick"), {})
+    for k in ("name", "mob", "gstin", "addr"):
+        ss["pt_" + k] = p.get(k, "")
+    ss["pt_tax"] = p.get("tax") if p.get("tax") in TAX else "NONE"
+
+
+def pt_save():
+    nm = re.sub(r"\s+", " ", ss["pt_name"]).strip(); nm = guj.to_guj(nm) if ss.get("auto_gu", True) else nm
+    g = re.sub(r"\s+", "", ed(ss["pt_gstin"])).upper()
+    if not nm:
+        flash("pt", "error", "પાર્ટીનું નામ જરૂરી છે."); return
+    if g and not GSTIN_RE.match(g):
+        flash("pt", "error", f"GSTIN {g} બરાબર નથી (15 અક્ષર)."); return
+    p = dict(parties()); old = p.pop(ss.get("pt_pick"), {}) if ss.get("pt_pick") != "__new__" else {}
+    p[pkey(nm)] = {**old, "name": nm, "mob": ed(ss["pt_mob"]).strip(), "gstin": g, "addr": ss["pt_addr"].strip(), "tax": ss["pt_tax"], "state": g[:2] if g[:2] in STATES else old.get("state", "")}
+    store.kv_set("parties", p); ss["pt_pick"] = pkey(nm); flash("pt", "success", f"'{nm}' સેવ થઈ. હવે રસીદ અને બિલમાં વિગત આપોઆપ આવશે.")
+
+
+def pt_del():
+    p = dict(parties()); p.pop(ss["pt_pick"], None); store.kv_set("parties", p); ss["pt_pick"] = "__new__"; pt_load(); flash("pt", "success", "પાર્ટી કાઢી નાખી.")
+
+
+def page_party():
+    st.caption("નામ, મોબાઈલ, GSTIN, સરનામું એક વાર નાખો. રસીદ કે બિલ સેવ કરતાં પણ પાર્ટી આપોઆપ ઉમેરાય છે.")
+    p = parties(); q = st.text_input("🔎 પાર્ટી શોધો", key="ptq"); keys = sorted(k for k in p if match(q, p[k].get("name", "") + " " + p[k].get("gstin", "") + " " + p[k].get("mob", "")))
+    if keys:
+        st.dataframe(pd.DataFrame([{"પાર્ટી": p[k].get("name"), "મોબાઈલ": p[k].get("mob") or "", "GSTIN": p[k].get("gstin") or "", "સરનામું": p[k].get("addr") or "", "બિલ GST": TAX.get(p[k].get("tax"), "")} for k in keys]), hide_index=True, width='stretch')
+    opts = ["__new__"] + sorted(p)
+    if ss.get("pt_pick") not in opts:
+        ss["pt_pick"] = "__new__"
+    if "pt_name" not in ss:
+        pt_load()
+    st.selectbox("નવી ઉમેરો અથવા જૂની સુધારો", opts, key="pt_pick", on_change=pt_load, format_func=lambda k: "➕ નવી પાર્ટી" if k == "__new__" else f"✏️ {p[k].get('name')}")
+    with st.form("pt"):
+        a, b = st.columns(2)
+        a.text_input("પાર્ટીનું નામ", key="pt_name"); b.text_input("મોબાઈલ", key="pt_mob"); a.text_input("GSTIN", key="pt_gstin"); b.radio("બિલમાં GST", list(TAX), key="pt_tax", format_func=TAX.get, horizontal=True)
+        st.text_area("સરનામું", key="pt_addr", height=70)
+        st.form_submit_button("💾 પાર્ટી સેવ કરો", type="primary", width='stretch', on_click=pt_save)
+    if ss["pt_pick"] != "__new__":
+        st.button("🗑️ આ પાર્ટી કાઢો", on_click=pt_del)
+    show("pt")
+
+
+# ==================== ૮. રજીસ્ટર ====================
+def rg_add():
+    no = nokey(ss["rg_no"]); man = list(store.kv("register") or [])
+    if not no or not (ss["rg_cnor"].strip() or ss["rg_cnee"].strip()):
+        flash("rg", "error", "રસીદ નં. અને મોકલનાર કે લેનારનું નામ જરૂરી છે."); return
+    if any(r["lr_no"] == no for r in lrs()) or any(r["lr_no"] == no for r in man):
+        flash("rg", "error", f"રસીદ {no} રજીસ્ટરમાં પહેલેથી છે."); return
+    g = guj.to_guj if ss.get("auto_gu", True) else str
+    man.append({"date": str(ss["rg_date"]), "lr_no": no, "consignor": g(ss["rg_cnor"].strip()), "consignee": g(ss["rg_cnee"].strip()), "frm": g(ss["rg_frm"].strip()), "to": g(ss["rg_to"].strip()), "truck": tnorm(ss["rg_truck"])})
+    store.kv_set("register", man); flash("rg", "success", f"રસીદ {no} રજીસ્ટરમાં ઉમેરાઈ.")
+    for k in ("no", "cnor", "cnee", "frm", "to", "truck"):
+        ss["rg_" + k] = ""
+
+
+def rg_del(no):
+    store.kv_set("register", [r for r in store.kv("register") or [] if r["lr_no"] != no]); flash("rg", "success", f"રસીદ {no} રજીસ્ટરમાંથી કાઢી.")
+
+
+def page_register():
+    st.caption("સોફ્ટવેરમાં બનેલી રસીદ અહીં આપોઆપ આવે છે. હાથે લખેલી રસીદ નીચેના ફોર્મથી ઉમેરો.")
+    with st.expander("➕ હાથે બનેલી રસીદ ઉમેરો"), st.form("rg"):
+        a, b = st.columns(2)
+        a.date_input("તારીખ", key="rg_date", value=today(), format="DD-MM-YYYY"); b.text_input("રસીદ નં.", key="rg_no")
+        a.text_input("મોકલનાર", key="rg_cnor"); b.text_input("લેનાર", key="rg_cnee"); a.text_input("ક્યાંથી", key="rg_frm"); b.text_input("ગામ", key="rg_to"); a.text_input("ટ્રક નં.", key="rg_truck")
+        st.form_submit_button("રજીસ્ટરમાં ઉમેરો", type="primary", width='stretch', on_click=rg_add)
+    show("rg")
+    man = [r for r in store.kv("register") or [] if r["lr_no"] not in {x["lr_no"] for x in lrs()}]
+    rows = lrs() + [dict(r, _m=1) for r in man]
+    d1, d2 = period_pick("rg", [r.get("date") for r in rows])
+    rows = sorted([r for r in rows if d1 <= str(r.get("date")) <= d2], key=lambda r: (r.get("date", ""), r["lr_no"]))
+    st.write(f"**{D(len(rows))} રસીદ**")
+    st.dataframe(pd.DataFrame([{"ક્રમ": i + 1, "તારીખ": fmt_d(r["date"]), "સમય": pdfs.tm(r.get("time")), "રસીદ નં.": r["lr_no"], "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ક્યાંથી": r.get("frm"), "ગામ": r.get("to"), "ટ્રક નં.": truck_fmt(r.get("truck")),
+                                "": "હાથે" if r.get("_m") else ""} for i, r in enumerate(rows)]), hide_index=True, width='stretch')
+    st.download_button("📥 Excel રજીસ્ટર ડાઉનલોડ", excel.book(cfg, [("રજીસ્ટર", f"રસીદ રજીસ્ટર ({fmt_d(d1)} થી {fmt_d(d2)})", [("ક્રમ", 7, "c"), ("તારીખ", 13, "d"), ("સમય", 11, "c"), ("રસીદ નં.", 12, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 32, "l"), ("લેનાર", 32, "l"),
+                       ("ક્યાંથી", 16, "l"), ("ગામ", 16, "l"), ("ટ્રક નં.", 17, "c")], [[i + 1, day(r["date"]) or r["date"], pdfs.tm(r.get("time")), r["lr_no"], r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck"))] for i, r in enumerate(rows)], False)]),
+                       file_name=f"LR_Register_{fmt_d(d1)}_to_{fmt_d(d2)}.xlsx", mime=XLSX, type="primary", width='stretch')
+    if man:
+        with st.expander("🗑️ હાથે ઉમેરેલી ખોટી એન્ટ્રી કાઢો"):
+            r = st.selectbox("કઈ એન્ટ્રી?", man, format_func=lambda r: f"{r['lr_no']} | {r['consignor']} → {r['consignee']}", key="rg_dp"); st.button("કાઢી નાખો", on_click=rg_del, args=(r["lr_no"],))
+
+
+# ==================== ૯. રિપોર્ટ ====================
+MN = "જાન્યુઆરી ફેબ્રુઆરી માર્ચ એપ્રિલ મે જૂન જુલાઈ ઓગસ્ટ સપ્ટેમ્બર ઓક્ટોબર નવેમ્બર ડિસેમ્બર".split()
+DN = "સોમવાર મંગળવાર બુધવાર ગુરુવાર શુક્રવાર શનિવાર રવિવાર".split()
+
+
+def mname(d):
+    return f"{MN[d.month - 1]} {d.year}"
+
+
+def page_report():
+    t = today(); fy0 = t.year if t.month >= 4 else t.year - 1
+    mode = st.radio("કયા સમયનો રિપોર્ટ?", ["આ મહિનો", "મહિનો પસંદ કરો", "નાણાકીય વર્ષ", "મારી તારીખ"], horizontal=True, key="rp_m")
+    if mode == "આ મહિનો":
+        d1, d2 = t.replace(day=1), t
+    elif mode == "મહિનો પસંદ કરો":
+        ms = [dt.date(t.year - (k > t.month - 1) - (max(0, k - t.month) // 12), (t.month - 1 - k) % 12 + 1, 1) for k in range(24)]
+        d1 = st.selectbox("મહિનો", ms, format_func=mname, key="rp_mm"); d2 = dt.date(d1.year + (d1.month == 12), d1.month % 12 + 1, 1) - dt.timedelta(days=1)
+    elif mode == "નાણાકીય વર્ષ":
+        y = st.selectbox("વર્ષ", [fy0 - k for k in range(5)], format_func=lambda y: f"{y}-{str(y + 1)[2:]}", key="rp_y"); d1, d2 = dt.date(y, 4, 1), min(dt.date(y + 1, 3, 31), t)
+    else:
+        a, b = map(day, period_pick("rp", [], False)); d1, d2 = min(a, b), max(a, b)
+    rows = sorted([r for r in lrs() if str(d1) <= str(r.get("date")) <= str(d2)], key=lambda r: (r["date"], r["lr_no"]))
+    tot = lambda rs: [len(rs), sum(map(nangs, rs)), sum(num(r.get("total")) for r in rs), sum(num(r.get("advance")) for r in rs), sum(num(r.get("total")) - num(r.get("advance")) for r in rs), sum(map(recover, rs))]
+    T = tot(rows); st.caption(f"{fmt_d(d1)} થી {fmt_d(d2)}")
+    for col, lab, v in zip(st.columns(4), ("કુલ રસીદ", "કુલ નંગ", "ટોટલ રૂા.", "વસુલી રૂા."), (T[0], f"{T[1]:g}", inr(T[2], False), inr(T[5], False))):
+        col.metric(lab, D(v))
+    if not rows:
+        st.info("આ સમયમાં કોઈ રસીદ નથી."); return
+
+    def group(kf):
+        g = {}
+        for r in rows:
+            g.setdefault(kf(r), []).append(r)
+        return g
+    days = sorted(group(lambda r: day(r["date"])).items()); mons = sorted(group(lambda r: day(r["date"]).replace(day=1)).items()); vil = sorted(group(lambda r: r.get("to") or "-").items(), key=lambda x: -len(x[1])); ofg = sorted(group(lambda r: r.get("office") or "-").items())
+    H = ["રસીદ", "નંગ", "ટોટલ રૂા.", "એડવાન્સ", "બાકી રૂા.", "વસુલી રૂા."]
+    line = lambda rs: dict(zip(H, [(f"{v:g}" if i < 2 else inr(v)) for i, v in enumerate(tot(rs))]))
+    for tab, data in zip(st.tabs(["📅 દિવસ પ્રમાણે", "🗓️ મહિના પ્રમાણે", "📍 ગામ પ્રમાણે", "🏢 ઓફીસ પ્રમાણે", "📄 રસીદ યાદી"]),
+                         ([{"તારીખ": fmt_d(k), "વાર": DN[k.weekday()], **line(v)} for k, v in days], [{"મહિનો": mname(k), **line(v)} for k, v in mons], [{"ગામ": k, **line(v)} for k, v in vil], [{"બુકીંગ ઓફીસ": k, **line(v)} for k, v in ofg], None)):
+        tab.dataframe(pd.DataFrame(data) if data is not None else lr_table(rows), hide_index=True, width='stretch')
+    per = f"({fmt_d(d1)} થી {fmt_d(d2)})"; hc = [("રસીદ", 9, "n"), ("નંગ", 9, "n"), ("ટોટલ રૂા.", 15, "m"), ("એડવાન્સ રૂા.", 15, "m"), ("બાકી રૂા.", 15, "m"), ("વસુલી રૂા.", 15, "m")]
+    x = excel.book(cfg, [("દિવસ પ્રમાણે", "દિવસ પ્રમાણે રિપોર્ટ " + per, [("તારીખ", 13, "d"), ("વાર", 13, "l")] + hc, [[k, DN[k.weekday()]] + tot(v) for k, v in days], True),
+                         ("મહિના પ્રમાણે", "મહિના પ્રમાણે રિપોર્ટ " + per, [("મહિનો", 20, "l")] + hc, [[mname(k)] + tot(v) for k, v in mons], True),
+                         ("ગામ પ્રમાણે", "ગામ પ્રમાણે રિપોર્ટ " + per, [("ગામ", 20, "l")] + hc, [[k] + tot(v) for k, v in vil], True),
+                         ("ઓફીસ પ્રમાણે", "બુકીંગ ઓફીસ પ્રમાણે રિપોર્ટ " + per, [("બુકીંગ ઓફીસ", 20, "l")] + hc, [[k] + tot(v) for k, v in ofg], True),
+                         ("રસીદ યાદી", "રસીદ વિગત " + per, [("રસીદ નં.", 11, "c"), ("તારીખ", 13, "d"), ("સમય", 11, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 28, "l"), ("લેનાર", 28, "l"), ("ક્યાંથી", 14, "l"), ("ગામ", 15, "l"), ("ટ્રક નં.", 16, "c"), ("માલ", 24, "l"), ("નંગ", 8, "n"),
+                          ("વજન કિ.", 10, "n"), ("ભાડું", 9, "c"), ("ટોટલ રૂા.", 13, "m"), ("એડવાન્સ રૂા.", 13, "m"), ("બાકી રૂા.", 13, "m"), ("વસુલી રૂા.", 13, "m")],
+                          [[r["lr_no"], day(r["date"]), pdfs.tm(r.get("time")), r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck")), goods(r), nangs(r), kgs(r), pdfs.FT_SHORT.get(r.get("ftype"), "")] + tot([r])[2:] for r in rows], True)])
+    st.download_button("📥 Excel રિપોર્ટ ડાઉનલોડ", x, file_name=f"LR_Report_{fmt_d(d1)}_to_{fmt_d(d2)}.xlsx", mime=XLSX, type="primary", width='stretch')
+
+
+# ==================== ૧૦. કંપની વિગત ====================
+def prep_png(data, ink=None, max_w=700):
+    """સહી / સિક્કા / લોગોના ફોટાનું સફેદ background કાઢીને transparent PNG."""
+    from PIL import Image, ImageFilter, ImageOps
+    import numpy as np
+    im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))); im.thumbnail((1100, 1100))
+    if im.mode in ("RGBA", "LA", "P") and im.convert("RGBA").getchannel("A").getextrema()[0] < 250:
+        out = im.convert("RGBA")
+    else:
+        a = np.asarray(im.convert("RGB")).astype(np.float32); g = a.mean(axis=2)
+        bg = np.asarray(Image.fromarray(g.astype(np.uint8)).filter(ImageFilter.MaxFilter(23)).filter(ImageFilter.GaussianBlur(18))).astype(np.float32)
+        al = np.clip((np.clip(bg - g, 0, 255) - 30) / 50, 0, 1) ** 0.7; s = al > 0.8
+        col = tuple(ink) if ink else tuple(int(v) for v in (np.median(a[s], axis=0) if s.sum() > 50 else (0, 0, 0)))
+        out = Image.new("RGBA", im.size, col + (0,)); out.putalpha(Image.fromarray((al * 255).astype(np.uint8)))
+    bx = out.getchannel("A").point(lambda v: 255 if v > 20 else 0).getbbox()
+    out = out.crop(bx) if bx else out; out.thumbnail((max_w, max_w)); b = io.BytesIO(); out.save(b, "PNG")
+    return b.getvalue()
+
+
+def page_company():
+    st.caption("આ વિગત રસીદ, મેમો અને બિલ પર છપાય છે. બદલીને 'સેવ' દબાવો.")
+    G = [("રસીદ (LR)", [("COMPANY_NAME", "કંપનીનું નામ", 0), ("TOP_LINE", "નામની ઉપરની લીટી", 0), ("LR_ADDRESS", "સરનામું (H.O.)", 0), ("LR_PHONE", "ફોન", 0), ("JURIS", "Jurisdiction લીટી", 0),
+                         ("SIDE", "ડાબી પટ્ટી: દરેક લીટીમાં ગામ : ફોન નંબર", 1), ("LR_NOTE", "માલની વિગત નીચેની લીટી", 0), ("OFFICES", "બુકીંગ ઓફીસ (અલ્પવિરામથી, પહેલી = મુખ્ય)", 0), ("RASID_CHARGE", "રસીદ ચાર્જ રૂા.", 0),
+                         ("LR_START", "પહેલો રસીદ નંબર", 0), ("LR_COPIES", "કોપીનાં નામ (અલ્પવિરામથી)", 0)]),
+         ("મેમો", [("MEMO_TITLE", "મેમોનું શીર્ષક", 0), ("MEMO_ADDRESS", "મેમોનું સરનામું", 0), ("MEMO_BAND", "પટ્ટીનું લખાણ", 0), ("MEMO_LEFT", "ડાબી બાજુ બ્રાન્ચ (ગામ : નંબર)", 1), ("MEMO_RIGHT", "જમણી બાજુ બ્રાન્ચ (ગામ : નંબર)", 1), ("MEMO_START", "પહેલો મેમો નંબર", 0)]),
+         ("યાદીઓ", [("FROM_DEFAULT", "ક્યાંથી (કાયમી)", 0), ("PLACES", "ગામની યાદી (અલ્પવિરામથી)", 1), ("GOODS", "માલની યાદી (અલ્પવિરામથી)", 1)]),
+         ("બિલ અને બેંક", [("GSTIN", "GSTIN", 0), ("BILL_PREFIX", "બિલ નંબર આગળ (જેમ કે JH/)", 0), ("BILL_START", "પહેલો બિલ નંબર", 0), ("BILL_COPIES", "બિલની કોપી (અલ્પવિરામથી, ખાલી = 1)", 0), ("BANK_HOLDER", "ખાતાધારક", 0), ("BANK_NAME", "બેંક", 0),
+                         ("BANK_AC", "ખાતા નં.", 0), ("BANK_BRANCH", "શાખા", 0), ("BANK_IFSC", "IFSC", 0)]),
+         ("ઓનલાઈન / WhatsApp", [("APP_URL", "App ની ઓનલાઈન લિંક (QR સ્કેનથી રસીદ ખોલવા), જેમ કે https://xxxx.streamlit.app", 0), ("WA_TO", "WhatsApp નંબર (API થી જાતે મોકલવા)", 0)])]
+    if not BILL_ON:
+        G = [g for g in G if g[0] != "બિલ અને બેંક"]
+    with st.form("company"):
+        vals = {}
+        for tab, (_, fs) in zip(st.tabs([g[0] for g in G]), G):
+            for k, lab, area in fs:
+                vals[k] = tab.text_area(lab, value=cfg(k), key="cfg_" + k, height=150) if area else tab.text_input(lab, value=cfg(k), key="cfg_" + k)
+        dg = st.radio("છાપવાના આંકડા", ["gu", "en"], index=0 if cfg("DIGITS") != "en" else 1, horizontal=True, format_func={"gu": "ગુજરાતી (૧૨૩)", "en": "English (123)"}.get)
+        lc = st.radio("રસીદ અને બિલનો રંગ", ["black", "pink"], index=1 if cfg("LR_COLOR") == "pink" else 0, horizontal=True, format_func={"black": "કાળો (નવું ફોર્મેટ)", "pink": "ગુલાબી"}.get)
+        a, b, c = st.columns(3)
+        ups = {"logo": (a.file_uploader("લોગો", type=["png", "jpg", "jpeg"]), pdfs.LOGO, (20, 20, 20)), "sign": (b.file_uploader("ડિજીટલ સહી", type=["png", "jpg", "jpeg"]), pdfs.SIGN, (20, 50, 200)),
+               "stamp": (c.file_uploader("સિક્કો (બિલ પર)", type=["png", "jpg", "jpeg"]), pdfs.STAMP, (88, 60, 185))}
+        if st.form_submit_button("💾 સેવ કરો", type="primary", width='stretch'):
+            try:
+                store.kv_set("settings", {**store.kv("settings"), **{k: v.strip() for k, v in vals.items()}, "DIGITS": dg, "LR_COLOR": lc})
+                for k, (f, path, ink) in ups.items():
+                    if f is not None:
+                        png = prep_png(f.getvalue(), ink); store.kv_set("img_" + k, {"b": base64.b64encode(png).decode()})
+                        with open(path, "wb") as h:
+                            h.write(png)
+                st.success("સેવ થઈ ગયું. હવેથી PDF માં આ વિગત આવશે.")
+            except Exception as e:
+                st.error(f"સેવ થયું નથી: {e}")
+    for col, (nm, p) in zip(st.columns(3), (("લોગો", pdfs.LOGO), ("સહી", pdfs.SIGN), ("સિક્કો", pdfs.STAMP))):
+        if os.path.exists(p):
+            col.image(p, width=100, caption=nm)
+
+
+def page_password():
+    with st.form("pw", clear_on_submit=True):
+        o = st.text_input("જૂનો પાસવર્ડ", type="password"); a = st.text_input("નવો પાસવર્ડ", type="password"); b = st.text_input("નવો પાસવર્ડ ફરીથી", type="password")
+        if st.form_submit_button("💾 પાસવર્ડ બદલો", type="primary", width='stretch'):
+            if not pw_check(o, pw_stored()):
+                st.error("જૂનો પાસવર્ડ ખોટો છે.")
+            elif len(a) < 4 or a != b:
+                st.error("નવો પાસવર્ડ ઓછામાં ઓછા 4 અક્ષરનો અને બંને વાર સરખો હોવો જોઈએ.")
+            else:
+                store.put("K:password", {"h": pw_hash(a)}); st.success("પાસવર્ડ બદલાઈ ગયો.")
+    if st.button("🚪 Logout", width='stretch'):
+        ss["auth"] = False; st.rerun()
+
+
+# ==================== મેનુ ====================
+PAGES = {"new": ("📝 નવી રસીદ", page_new), "saved": ("📂 સેવ રસીદ", page_saved), "memo": ("🚛 મેમો", page_memo), "truck": ("🔎 ટ્રક રિપોર્ટ", page_truck), "bill": ("🧾 બિલ", page_bill), "bills": ("🗂️ સેવ બિલ", page_bills),
+         "party": ("🏢 પાર્ટી", page_party), "register": ("📒 રજીસ્ટર", page_register), "report": ("📊 રિપોર્ટ", page_report), "company": ("⚙️ કંપની વિગત", page_company), "password": ("🔐 પાસવર્ડ", page_password)}
+if not BILL_ON:
+    PAGES.pop("bill"); PAGES.pop("bills")
+st.markdown(f"<h2 style='color:#9E175C;margin:0;padding:0'>🚚 {cfg('COMPANY_NAME')}</h2>", unsafe_allow_html=True)
+page = st.radio("મેનુ", list(PAGES), key="page", horizontal=True, label_visibility="collapsed", format_func=lambda k: PAGES[k][0])
+try:
+    PAGES[page][1]()
+except Exception as e:
+    if type(e).__name__ in ("StopException", "RerunException"):
+        raise
+    st.error(f"ભૂલ આવી: {e}. ઇન્ટરનેટ તપાસીને પેજ ફરી ખોલો.")
+    if S.get("DEBUG"):
+        st.exception(e)

@@ -1,0 +1,28 @@
+ONLINE CHALANE KE LIYE (Streamlit Cloud + Supabase)
+===================================================
+1. Naya GitHub repo banayein, is folder ki saari files daalein (fonts folder bhi zaroori hai).
+   lr.db aur .streamlit/secrets.toml GitHub par KABHI na daalein.
+2. Supabase (wahi "Voice To LR" project chalega) > SQL Editor > New query > Run:
+
+   create table if not exists public.lr_jaiharesh (
+     lr_no text primary key,
+     data text not null,
+     updated timestamptz default now()
+   );
+   alter table public.lr_jaiharesh enable row level security;
+   grant usage on schema public to service_role;
+   grant all on table public.lr_jaiharesh to service_role;
+
+3. Streamlit Cloud > New app > app.py. Settings > Secrets mein:
+
+   GEMINI_API_KEY = "..."
+   SUPABASE_URL = "https://xxxx.supabase.co"
+   SUPABASE_KEY = "service_role key"
+   LR_TABLE = "lr_jaiharesh"
+
+4. App kholte hi turant password set karein. "સેવ રસીદ" page par "ઓનલાઈન (Supabase)" dikhna chahiye.
+5. કંપની વિગત > ઓનલાઈન / WhatsApp mein app ka link daalein. Tab QR scan karne par LR / memo / bill
+   phone mein khulega, aur WhatsApp message mein bhi uska link jaayega.
+   (App "Public" honi chahiye. Link se sirf wahi ek kaagaz dikhta hai.)
+
+Laptop ka data (lr.db) online apne aap nahi jaata.
