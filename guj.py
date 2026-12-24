@@ -11,7 +11,10 @@ FDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
 
 @functools.lru_cache(maxsize=None)
 def _font(name):
-    path = os.path.join(FDIR, name + ".ttf")
+    here = os.path.dirname(FDIR)
+    path = next((p for p in (os.path.join(FDIR, name + ".ttf"), os.path.join(here, name + ".ttf")) if os.path.exists(p)), None)
+    if not path:      # fonts folder GitHub પર ન ચડ્યું હોય તો
+        raise FileNotFoundError(f"{name}.ttf મળી નથી - GitHub પર app.py ની બાજુમાં GujBold.ttf, GujHead.ttf, GujText.ttf અપલોડ કરો")
     face = hb.Face(hb.Blob.from_file_path(path))
     return hb.Font(face), face.upem
 

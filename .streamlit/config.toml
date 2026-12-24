@@ -1,0 +1,8 @@
+[runner]
+magicEnabled = false
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#9E175C"
