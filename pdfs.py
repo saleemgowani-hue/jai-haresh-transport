@@ -102,7 +102,7 @@ class Pen:
 
 
 # ==================== રસીદ (LR) ====================
-FT_SHORT = {"TOPAY": "વસુલી", "PAID": "ભરેલ", "TBB": "ખાતે"}
+FT_SHORT = {"TOPAY": "વસુલી", "PAID": "PAID", "TBB": "ખાતે"}
 
 
 BLACK = (0.10, 0.09, 0.09)
@@ -231,7 +231,11 @@ def lr_page(c, d, ox, oy, cfg, copy="", qr=None):
     # રીમાર્ક: ભાડાનો પ્રકાર, એડવાન્સ, નોંધ, QR
     y = 522
     t(1401, y, FT_SHORT.get(d.get("ftype"), ""), 11, HEAD, INK, "c", maxw=138); y += 27
-    adv = num(d.get("advance"))
+    if d.get("ftype") == "PAID" and received(d):
+        t(1401, y, D(f"રૂા. {inr(received(d), False)}"), 9.5, BOLD, INK, "c", maxw=138); y += 23
+        if balance(d) > 0:
+            t(1401, y, D(f"બાકી {inr(balance(d), False)}"), 7.6, BOLD, INK, "c", maxw=138); y += 21
+    adv = num(d.get("advance")) if d.get("ftype") != "PAID" else 0
     if adv:
         t(1401, y, D(f"એડ. {inr(adv, False)}"), 7.6, BOLD, INK, "c", maxw=138); y += 21
         t(1401, y, D(f"બાકી {inr(num(d.get('total')) - adv, False)}"), 7.6, BOLD, INK, "c", maxw=138); y += 21
@@ -275,8 +279,29 @@ def make_lr(ds, cfg, qr_of, copies=None, paper=None):
 
 
 # ==================== મેમો (ટ્રીપ સ્લીપ) ====================
+def charged(d):
+    """ભાડું કે હમાલી લખેલી છે? (ફક્ત આપોઆપ આવતો રસીદ ચાર્જ હોય તો ના)"""
+    return any(num(i.get("amount")) for i in d.get("items") or []) or num(d.get("hamali")) > 0
+
+
+def received(d):
+    """PAID રસીદમાં મળેલ રકમ. ન લખી હોય તો પૂરો ટોટલ મળ્યો ગણાય."""
+    if d.get("ftype") != "PAID":
+        return 0.0
+    return num(d.get("received")) or (num(d.get("total")) if charged(d) else 0.0)
+
+
+def balance(d):
+    """ગ્રાહક પાસે બાકી."""
+    if d.get("ftype") == "PAID":
+        return max(num(d.get("total")) - received(d), 0) if charged(d) or received(d) else 0.0
+    return num(d.get("total")) - num(d.get("advance"))
+
+
 def recover(d):
-    """વસુલ કરવાની રકમ: ફક્ત To Pay રસીદની બાકી."""
+    """વસુલ કરવાની રકમ: ફક્ત To Pay રસીદની બાકી. ભાડું ન લખ્યું હોય તો એકલો રસીદ ચાર્જ (રૂા. 5) ન આવે."""
+    if not charged(d):
+        return 0.0
     return max(num(d.get("total")) - num(d.get("advance")), 0) if d.get("ftype", "TOPAY") == "TOPAY" else 0.0
 
 
@@ -365,14 +390,21 @@ def make_memo(m, lrs, cfg, qr=None):
             g = d.get("to") or ""
             cell(2, y, str(d.get("consignee") or "") + (f"  ({g})" if g and g != m.get("to") else ""), two=True)
             cell(3, y, goods(d), 9.5, two=True); cell(4, y, D(f"{nangs(d):g}") if nangs(d) else "", 11, "c")
-            rv = recover(d)
-            cell(5, y, D(inr(rv)) if rv else "—", 10, "r" if rv else "c")
-            cell(6, y, str(d.get("remark") or "") or ("" if rv else FT_SHORT.get(d.get("ftype"), "")), 8.8, two=True)
+            rv, pd = recover(d), d.get("ftype") == "PAID"
+            cell(5, y, D(inr(rv)) if rv else "PAID" if pd else "", 10, "r" if rv else "c", HEAD if pd else BOLD)
+            rm = str(d.get("remark") or "")
+            if pd:         # PAID: રકમના ખાનામાં PAID, રીમાર્કમાં મળેલ રકમ
+                rm = (D(f"રૂા. {inr(received(d), False)}") if received(d) else "") + ("\n" + rm if rm else "")
+            elif not rm and d.get("ftype") == "TBB":
+                rm = FT_SHORT["TBB"]
+            cell(6, y, rm.replace("\n", "  "), 9.5 if pd else 8.8, two=True)
         if pi == len(pages) - 1:
             y = H1 + PT * (ROWS - 1) + 19.5
             t((C[0] + C[1]) / 2, y, "કુલ", 11, HEAD, al="c")
             cell(1, y, D(f"{len(lrs)} રસીદ"), 11); cell(4, y, D(f"{sum(map(nangs, lrs)):g}"), 12, "c", HEAD)
             cell(5, y, D(inr(sum(map(recover, lrs)))), 10.5, "r", HEAD)
+            if sum(map(received, lrs)):
+                cell(6, y, D(f"PAID રૂા. {inr(sum(map(received, lrs)), False)}"), 9, "l", HEAD, two=True)
             if m.get("remark"):
                 cell(2, y, m["remark"], 9.5, two=True)
         yb = END + 14
@@ -392,6 +424,15 @@ def make_memo(m, lrs, cfg, qr=None):
 
 
 # ==================== ટ્રક રિપોર્ટ ====================
+def due_text(d, D=str):
+    """વસુલીનું ખાનું: રકમ / PAID + મળેલ રકમ / ખાતે / ખાલી."""
+    if recover(d):
+        return D(inr(recover(d)))
+    if d.get("ftype") == "PAID":
+        return "PAID " + D(inr(received(d), False)) if received(d) else "PAID"
+    return FT_SHORT["TBB"] if d.get("ftype") == "TBB" else ""
+
+
 def make_truck(truck, rows, period, cfg, driver=""):
     """rows: રસીદો (લોડ તારીખ 'ld' સાથે). ગામ પ્રમાણે જૂથ, છેલ્લે ગામવાર સારાંશ."""
     D = gd if cfg("DIGITS") != "en" else guj.ed
@@ -455,7 +496,7 @@ def make_truck(truck, rows, period, cfg, driver=""):
         for d in ls:
             n += 1
             row([D(n), D(d.get("lr_no")), D(fmt_d(d.get("ld"))), D(d.get("memo_no") or ""), d.get("office") or "", d.get("consignor"), d.get("consignee"), v, goods(d), D(f"{nangs(d):g}"),
-                 D(f"{kgs(d):g}") if kgs(d) else "", D(inr(recover(d))) if recover(d) else FT_SHORT.get(d.get("ftype"), "") if d.get("ftype") != "TOPAY" else ""], fill=(0.965, 0.97, 0.985) if n % 2 == 0 else None)
+                 D(f"{kgs(d):g}") if kgs(d) else "", due_text(d, D)], fill=(0.965, 0.97, 0.985) if n % 2 == 0 else None)
         if len(vil) > 1:
             row(["", "", "", "", "", "", D(f"{v} - કુલ {len(ls)} રસીદ"), "", "", D(f"{sum(map(nangs, ls)):g}"), D(f"{sum(map(kgs, ls)):g}"), D(inr(sum(map(recover, ls))))], fill=(0.98, 0.93, 0.80))
     row(["", "", "", "", "", "", D(f"કુલ {len(rows)} રસીદ"), "", "", D(f"{sum(map(nangs, rows)):g}"), D(f"{sum(map(kgs, rows)):g}"), D(inr(sum(map(recover, rows))))], h=20, fill=(0.80, 0.83, 0.90), f=HEAD)
