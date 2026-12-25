@@ -6,6 +6,27 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title="જય હરેશ ટ્રાન્સપોર્ટ", page_icon="🚚", layout="centered")
+
+
+def _fresh_modules():
+    """GitHub થી update આવે ત્યારે ચાલુ server જૂની pdfs.py વગેરે પકડી ન રાખે: file બદલાઈ હોય તો બધી ફરી load કરો."""
+    import importlib, sys, threading
+    lock = sys.__dict__.setdefault("_jh_lock", threading.RLock())
+    names = ("company", "guj", "store", "pdfs", "excel", "ai")      # ક્રમ મહત્વનો: પહેલાં આધાર, પછી વાપરનાર
+    here = os.path.dirname(os.path.abspath(__file__))
+    with lock:
+        now = tuple((f.st_mtime_ns, f.st_size) for f in (os.stat(os.path.join(here, n + ".py")) for n in names))
+        if sys.__dict__.get("_jh_seen") != now:
+            importlib.invalidate_caches()
+            for n in names:
+                if n in sys.modules:
+                    importlib.reload(sys.modules[n])
+                else:
+                    importlib.import_module(n)
+            sys._jh_seen = now
+
+
+_fresh_modules()
 import ai, excel, guj, pdfs, store
 from company import DEFAULTS
 from guj import gd, ed, inr
