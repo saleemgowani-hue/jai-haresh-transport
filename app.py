@@ -267,6 +267,49 @@ def lr_name(d):
     return fname(d.get("consignor"), ed(d.get("lr_no")), fmt_d(d.get("date"))) + ".pdf"
 
 
+def _auto_dl(data, fname, mime="application/pdf"):
+    """Save ke baad PDF apne aap download (browser mein)."""
+    import streamlit.components.v1 as components, time as _t
+    b64 = base64.b64encode(data).decode()
+    components.html(f"""<!-- {_t.time()} --><script>
+(function(){{ const s = atob("{b64}"); const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+let W = window; try {{ if (window.parent && window.parent.document) W = window.parent; }} catch (e) {{}}
+const l = W.document.createElement("a"); l.href = W.URL.createObjectURL(new W.Blob([a], {{type: "{mime}"}})); l.download = {json.dumps(fname)};
+l.style.display = "none"; W.document.body.appendChild(l); l.click(); setTimeout(() => l.remove(), 2000); }})();
+</script>""", height=0)
+
+def _defer_cb(key):
+    """Button ka kaam agle run mein (taaza details ke saath) - taaki aakhri bhara box bhi save/PDF mein aaye."""
+    st.session_state["_defer"] = key
+
+def _run_defer(key, cb, args=(), dl=None):
+    ss = st.session_state
+    if dl is not None and ss.get("_autodl") == key:
+        ss.pop("_autodl", None)
+        _auto_dl(dl[0], dl[1])
+        st.download_button("⬇️ PDF download na hui ho to yahan dabayein", dl[0], file_name=dl[1], mime="application/pdf",
+                           use_container_width=True, key="again_" + key)
+    if ss.get("_defer") != key:
+        return
+    ss.pop("_defer", None)
+    for m in ("msg2", "bmsg"):
+        ss.pop(m, None)
+    _before = {k: ss[k] for k in list(ss.keys()) if str(k).startswith(("msg", "bmsg"))}
+    g = globals()
+    _ob = g.get("open_bill_cb")
+    if _ob:   # bill page kholna agle run ki shuruaat mein (menu ban chuka hai)
+        g["open_bill_cb"] = lambda no, *a, **k: ss.__setitem__("_open_bill_next", no)
+    try:
+        r = cb(*args)
+    finally:
+        if _ob:
+            g["open_bill_cb"] = _ob
+    ok = r is True or (r is None and any(str(k).startswith(("msg", "bmsg")) and isinstance(v, (tuple, list)) and v and v[0] == "success"
+                                         and _before.get(k) is not v for k, v in ss.items()))
+    if dl is not None and ok:
+        ss["_autodl"] = key
+    st.rerun()
+
 def print_button(pdf, label, auto=False):
     """Print dialog સીધો ખુલે. મોબાઈલમાં PDF નવી ટેબમાં ખુલે, ત્યાંથી Share > Print."""
     import streamlit.components.v1 as components
@@ -660,6 +703,15 @@ def save_lr(d, then=None):
     return False
 
 
+def save_lr_now(then=None):
+    """બટન દબાવતી વખતની તાજી વિગત (છેલ્લું ભરેલું ખાનું પણ) સાથે સેવ."""
+    if then == "pdf":
+        if save_lr(form_lr()):
+            ss["_lr_dl"] = True
+    else:
+        save_lr(form_lr(), then)
+
+
 def page_new():
     if "f_lr_no" not in ss:
         f_init()
@@ -747,12 +799,15 @@ def page_new():
         st.warning("⚠️ " + bad)
     pdf = lr_pdf(d); w = "અપડેટ" if ed_no else "સેવ"
     a, b = st.columns(2)
-    a.download_button(f"💾 {w} + 📄 PDF", pdf, file_name=lr_name(d), mime="application/pdf", type="primary", width='stretch', on_click=save_lr, args=(d,), disabled=bool(bad))
-    b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=save_lr, args=(d, "print"), disabled=bool(bad))
+    a.button(f"💾 {w} + 📄 PDF", type="primary", width='stretch', on_click=save_lr_now, args=("pdf",), disabled=bool(bad))
+    b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=save_lr_now, args=("print",), disabled=bool(bad))
+    if ss.pop("_lr_dl", None):
+        _auto_dl(pdf, lr_name(d))
+        st.download_button("⬇️ PDF ડાઉનલોડ ન થઈ હોય તો અહીં દબાવો", pdf, file_name=lr_name(d), mime="application/pdf", width='stretch', key="lr_dl_again")
     if wa_api():
         to = d["consignee_mob"] or d["consignor_mob"] or cfg("WA_TO")
         if len(wa_no(to)) >= 10:
-            st.button(f"💾 {w} + 📲 PDF WhatsApp પર મોકલો ({wa_no(to)})", width='stretch', on_click=save_lr, args=(d, ("wa", to)), disabled=bool(bad))
+            st.button(f"💾 {w} + 📲 PDF WhatsApp પર મોકલો ({wa_no(to)})", width='stretch', on_click=save_lr_now, args=(("wa", to),), disabled=bool(bad))
     show("lr")
     if ss.pop("do_print", None) == "lr":
         print_button(pdf, "🖨️ રસીદ પ્રિન્ટ કરો", auto=True)
@@ -1025,9 +1080,10 @@ def page_memo():
         st.warning("⚠️ " + bad)
     pdf = memo_pdf(m, rows); w = "અપડેટ" if ss.get("m_edit") else "સેવ"
     a, b = st.columns(2)
-    a.download_button(f"💾 {w} + 📄 મેમો PDF", pdf, file_name=fname("Memo", m["no"], m["truck"], fmt_d(m["date"])) + ".pdf", mime="application/pdf", type="primary", width='stretch',
-                      on_click=m_save, args=(m,), disabled=bool(bad))
-    b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=m_save, args=(m, True), disabled=bool(bad))
+    a.button(f"💾 {w} + 📄 મેમો PDF", type="primary", width='stretch', disabled=bool(bad), key='dfr1028', on_click=_defer_cb, args=('dfr1028',))
+    _run_defer('dfr1028', m_save, (m,), dl=(pdf, fname("Memo", m["no"], m["truck"], fmt_d(m["date"])) + ".pdf"))
+    b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', disabled=bool(bad), key='dfr1030', on_click=_defer_cb, args=('dfr1030',))
+    _run_defer('dfr1030', m_save, (m, True))
     show("memo")
     if ss.pop("do_print", None) == "memo":
         print_button(pdf, "🖨️ મેમો પ્રિન્ટ કરો", auto=True)
@@ -1253,8 +1309,10 @@ def page_bill():
     else:
         pdf = bill_pdf(bl); w = "અપડેટ" if ss.get("b_edit") else "સેવ"
         a, b = st.columns(2)
-        a.download_button(f"💾 {w} + 📄 બિલ PDF", pdf, file_name=fname("Bill", bl["inv_no"].replace("/", "-"), bl["buyer"]) + ".pdf", mime="application/pdf", type="primary", width='stretch', on_click=b_save, args=(bl,))
-        b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=b_save, args=(bl, True))
+        a.button(f"💾 {w} + 📄 બિલ PDF", type="primary", width='stretch', key='dfr1256', on_click=_defer_cb, args=('dfr1256',))
+        _run_defer('dfr1256', b_save, (bl,), dl=(pdf, fname("Bill", bl["inv_no"].replace("/", "-"), bl["buyer"]) + ".pdf"))
+        b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', key='dfr1257', on_click=_defer_cb, args=('dfr1257',))
+        _run_defer('dfr1257', b_save, (bl, True))
         if ss.pop("do_print", None) == "bill":
             print_button(pdf, "🖨️ બિલ પ્રિન્ટ કરો", auto=True)
         if ss.get("b_edit"):
@@ -1522,3 +1580,5 @@ except Exception as e:
     st.error(f"ભૂલ આવી: {e}. ઇન્ટરનેટ તપાસીને પેજ ફરી ખોલો.")
     if S.get("DEBUG"):
         st.exception(e)
+
+st.session_state.pop("_defer", None)   # na chala ho to agli baar mat chalao
