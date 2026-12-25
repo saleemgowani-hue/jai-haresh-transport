@@ -21,7 +21,7 @@ STATES = {"24": "ગુજરાત", "27": "મહારાષ્ટ્ર", "0
           "22": "છત્તીસગઢ", "19": "પશ્ચિમ બંગાળ", "10": "બિહાર", "20": "ઝારખંડ", "21": "ઓડિશા", "18": "આસામ", "05": "ઉત્તરાખંડ", "02": "હિમાચલ પ્રદેશ",
           "01": "જમ્મુ કાશ્મીર", "04": "ચંદીગઢ", "11": "સિક્કિમ", "12": "અરુણાચલ પ્રદેશ", "13": "નાગાલેન્ડ", "14": "મણિપુર", "15": "મિઝોરમ", "16": "ત્રિપુરા",
           "17": "મેઘાલય", "31": "લક્ષદ્વીપ", "34": "પુડુચેરી", "35": "આંદામાન નિકોબાર", "38": "લદ્દાખ", "97": "અન્ય"}
-FT = {"TOPAY": "વસુલી (To Pay)", "PAID": "ભરેલ (Paid)", "TBB": "ખાતે (TBB)"}
+FT = {"TOPAY": "TO PAY (વસુલી)", "PAID": "PAID (ભરેલ)", "TBB": "ખાતે (TBB)"}
 RU = {"KG": "૧ કિ.ગ્રા.", "NANG": "૧ દાગીનો", "MT": "૧ ટન", "FIX": "ફિક્સ"}
 TAX = {"NONE": "GST વગર", "RCM5": "GST (RCM 5%)"}
 MAXI = 8
@@ -80,7 +80,7 @@ def split_list(k):
 
 # ==================== ડેટા ====================
 def lrs(fresh=False):
-    return store.all_rows("L:", fresh)
+    return [pdfs.norm(r) for r in store.all_rows("L:", fresh)]
 
 
 def memos(fresh=False):
@@ -606,7 +606,7 @@ def form_lr():
             d["items"].append({**it, "runit": ss.get(f"f_runit_{i}", "KG")})
     d["advance" if d["ftype"] == "PAID" else "received"] = ""     # PAID માં મળેલ રકમ, બાકીમાં એડવાન્સ
     d["total"] = round(sum(num(i["amount"]) for i in d["items"]) + num(d["rasid"]) + num(d["hamali"]), 2)
-    return d
+    return pdfs.norm(d)
 
 
 def save_lr(d, then=None):
@@ -685,7 +685,7 @@ def page_new():
     a.text_input("રસીદ ચાર્જ રૂા.", key="f_rasid"); b.text_input("હમાલી રૂા.", key="f_hamali")
     c.selectbox("ભાડું", list(FT), key="f_ftype", format_func=FT.get);
     if ss["f_ftype"] == "PAID":
-        e.text_input("મળેલ રકમ રૂા.", key="f_received", placeholder="ખાલી = પૂરો ટોટલ", help="PAID રસીદમાં કેટલા રૂપિયા મળ્યા. ખાલી રાખો તો પૂરો ટોટલ મળ્યો ગણાશે. મેમોના રીમાર્કમાં આ રકમ આવશે.")
+        e.text_input("મળેલ રકમ રૂા.", key="f_received", placeholder="ખાલી = પૂરો ટોટલ", help="PAID રસીદમાં કુલ કેટલા રૂપિયા મળ્યા (રસીદ ચાર્જ સાથે). ઉપર ભાડું ન લખ્યું હોય તો આ જ રકમ રસીદનો ટોટલ બનશે. ખાલી રાખો તો પૂરો ટોટલ મળ્યો ગણાશે. મેમોના રીમાર્કમાં આ રકમ આવશે.")
     else:
         e.text_input("એડવાન્સ રૂા.", key="f_advance")
     in_memo = next((r.get("memo_no") for r in lrs() if r["lr_no"] == ed_no and r.get("memo_no")), "") if ed_no else ""

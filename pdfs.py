@@ -102,7 +102,7 @@ class Pen:
 
 
 # ==================== રસીદ (LR) ====================
-FT_SHORT = {"TOPAY": "વસુલી", "PAID": "PAID", "TBB": "ખાતે"}
+FT_SHORT = {"TOPAY": "TO PAY", "PAID": "PAID", "TBB": "ખાતે"}
 
 
 BLACK = (0.10, 0.09, 0.09)
@@ -179,7 +179,12 @@ def lr_page(c, d, ox, oy, cfg, copy="", qr=None):
         if y1 == 357 and x1 == 286 and tms:
             rt = t(x2 - 14, y2 - 20, "સમય: " + tms, 9.6, BOLD, INK, "r") / p.kx + 10
         vx, vw = x1 + 12 + lw + 18, x2 - x1 - lw - 42 - rt
-        if guj.width(val, BOLD, 13) > vw * p.kx * 1.25:      # લાંબું નામ: બે લીટી
+        mob = str(d.get("consignor_mob" if x1 == 286 else "consignee_mob") or "").strip() if y1 == 291 else ""
+        if mob:                                              # નામ ઉપર, મોબાઈલ નીચે
+            m_ = guj.ed(mob); m_ = m_[:5] + " " + m_[5:] if re.fullmatch(r"\d{10}", m_) else m_
+            t(vx, y1 + 29, val, 11.5, BOLD, INK, maxw=vw)
+            t(vx, y2 - 9, "મો. " + D(m_), 9.4, BOLD, INK, maxw=vw)
+        elif guj.width(val, BOLD, 13) > vw * p.kx * 1.25:    # લાંબું નામ: બે લીટી
             for k, s_ in enumerate(guj.wrap(val, BOLD, 9.5, vw * p.kx, 2)):
                 t(vx, y1 + 27 + 27 * k, s_, 9.5, BOLD, INK, maxw=vw)
         else:
@@ -206,6 +211,8 @@ def lr_page(c, d, ox, oy, cfg, copy="", qr=None):
     n = max(len(items), 1)
     step = min(46, 190 / n); sz = 13 if n <= 3 else 11.5 if n <= 5 else 9.3
     y = 490 + max(step * 0.72, 24) + (16 if n <= 2 else 0)
+    if num(d.get("freight")):      # PAID: ભાવ વગર ફક્ત મળેલ રકમ લખી હોય
+        money(num(d["freight"]), y, min(sz, 12))
     for it in items:
         ds = str(it.get("descr", ""))
         if num(it.get("kg")):
@@ -261,7 +268,7 @@ def lr_page(c, d, ox, oy, cfg, copy="", qr=None):
 
 def make_lr(ds, cfg, qr_of, copies=None, paper=None):
     """એક કે વધુ રસીદ. paper: A5 (એક પાને એક) | A4 (એક પાને બે)."""
-    ds = ds if isinstance(ds, list) else [ds]
+    ds = [norm(d) for d in (ds if isinstance(ds, list) else [ds])]
     paper = paper or cfg("LR_PAPER")
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(595.28, 420.94) if paper != "A4" else A4)
@@ -279,6 +286,16 @@ def make_lr(ds, cfg, qr_of, copies=None, paper=None):
 
 
 # ==================== મેમો (ટ્રીપ સ્લીપ) ====================
+def norm(d):
+    """PAID માં ભાડું ન લખ્યું હોય અને ફક્ત 'મળેલ રકમ' લખી હોય તો તે જ રસીદનો ટોટલ.
+    મળેલ 500 = ભાડું 495 + રસીદ ચાર્જ 5. જૂની સેવ થયેલી રસીદ પણ આનાથી સાચી દેખાય."""
+    if d.get("ftype") == "PAID" and num(d.get("received")) and not any(num(i.get("amount")) for i in d.get("items") or []):
+        base = num(d.get("rasid")) + num(d.get("hamali"))
+        fr = max(round(num(d["received"]) - base, 2), 0)
+        return {**d, "freight": fr, "total": round(base + fr, 2)}
+    return {**d, "freight": ""} if d.get("freight") else d
+
+
 def charged(d):
     """ભાડું કે હમાલી લખેલી છે? (ફક્ત આપોઆપ આવતો રસીદ ચાર્જ હોય તો ના)"""
     return any(num(i.get("amount")) for i in d.get("items") or []) or num(d.get("hamali")) > 0

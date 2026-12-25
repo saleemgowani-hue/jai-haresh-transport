@@ -22,8 +22,8 @@ GUJARATI KAISE LIKHEIN
 
 HISAAB
 - Rakam = vajan x bhav (kg / tan / dagina / fix). Total = rakam + rasid charge + hamali.
-- વસુલી (To Pay): Total - Advance memo aur truck report mein vasuli ban kar aata hai.
-  ભરેલ (Paid) aur ખાતે (TBB) mein vasuli nahi judti.
+- TO PAY (વસુલી): Total - Advance memo aur truck report mein vasuli ban kar aata hai.
+  PAID (ભરેલ) aur ખાતે (TBB) mein vasuli nahi judti.
 
 PRINT
 - LR: A5 (ek LR) ya A4 (ek page par do LR). Memo aur Bill: A4. Print window mein sahi paper size chunein.
