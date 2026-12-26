@@ -1365,9 +1365,26 @@ def page_bills():
     st.write(f"**{D(len(sh))} બિલ  |  કુલ રૂા. {D(inr(sum(t[2] for t in tot)))}**")
     if not sh:
         return
-    st.dataframe(pd.DataFrame([{"બિલ નં.": b["inv_no"], "તારીખ": fmt_d(b["inv_date"]), "પાર્ટી": b["buyer"], "GSTIN": b.get("buyer_gstin"), "રસીદ": ", ".join(b.get("lrs") or []), "રકમ": inr(t[2]), "RCM ટેક્ષ": inr(t[3]) if t[3] else ""}
-                               for b, t in zip(sh, tot)]), hide_index=True, width='stretch')
-    b = sh[st.selectbox("બિલ પસંદ કરો", range(len(sh)), key="sb_pick", format_func=lambda i: f"{sh[i]['inv_no']} | {sh[i]['buyer']} | રૂા. {inr(tot[i][2])}")]
+    _bdf = pd.DataFrame([{"બિલ નં.": b["inv_no"], "તારીખ": fmt_d(b["inv_date"]), "પાર્ટી": b["buyer"], "GSTIN": b.get("buyer_gstin"), "રસીદ": ", ".join(b.get("lrs") or []), "રકમ": inr(t[2]), "RCM ટેક્ષ": inr(t[3]) if t[3] else ""}
+                               for b, t in zip(sh, tot)])
+    st.caption("👇 યાદીમાં કોઈ પણ બિલની લાઈન પર ક્લિક કરો, નીચે તેના ખોલો / સુધારો, PDF, પ્રિન્ટ બટન આવશે.")
+    try:
+        ev = st.dataframe(_bdf, hide_index=True, width='stretch', on_select="rerun", selection_mode="single-row", key="sb_table")
+        sel = list(ev.selection.rows) if ev is not None else []
+    except TypeError:
+        st.dataframe(_bdf, hide_index=True, width='stretch'); sel = []
+    jn = st.text_input("અથવા બિલ નંબર લખો", key="sb_jump").strip().upper()
+    if jn:
+        hit = [i for i, x in enumerate(sh) if str(x.get("inv_no", "")).strip().upper() == jn]
+        if not hit:
+            st.caption("આ નંબરનું બિલ યાદીમાં નથી."); return
+        pi = hit[0]
+    elif sel and sel[0] < len(sh):
+        pi = sel[0]
+    else:
+        st.info("ઉપર યાદીમાં બિલની લાઈન પર ક્લિક કરો (અથવા બિલ નંબર લખો)."); return
+    b = sh[pi]
+    st.markdown(f"**પસંદ કરેલું બિલ: {b['inv_no']} | {b['buyer']} | રૂા. {inr(tot[pi][2])}**")
     pdf = bill_pdf(b); x, y, z = st.columns(3)
     x.button("✏️ ખોલો / સુધારો", type="primary", width='stretch', on_click=lambda: (b_load(b), ss.update(page="bill")))
     y.download_button("📄 PDF", pdf, file_name=fname("Bill", b["inv_no"].replace("/", "-"), b["buyer"]) + ".pdf", mime="application/pdf", width='stretch')
