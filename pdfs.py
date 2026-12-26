@@ -199,8 +199,11 @@ def lr_page(c, d, ox, oy, cfg, copy="", qr=None):
         line(1104, y_, 1328, y_)
     for x, s_ in ((544, "માલની વિગત"), (857, "દાગીના"), (1013, "૧ કિ.ગ્રા. ભાવ"), (1199, "રૂા."), (1299, "પૈ."), (1399, "રીમાર્ક")):
         t(x, 473, s_, 10.6, al="c", maxw=174 if x == 1013 else None)
-    for y_, s_ in ((722, "રસીદ ચાર્જ..."), (781, "હમાલી..."), (840, "ટોટલ...")):
-        t(1089, y_, s_, 10.4, al="r", maxw=162)
+    for y_, s_ in ((722, "રસીદ ચાર્જ..."), (781, "હમાલી..."), (842, "ટોટલ...")):
+        if "ટોટલ" in s_:   # ટોટલ મોટું અને બોલ્ડ
+            t(1089, y_, s_, 14, BOLD, al="r", maxw=162)
+        else:
+            t(1089, y_, s_, 10.4, al="r", maxw=162)
 
     def money(v, y_, sz=11.5, zero=False):
         if v or zero:
@@ -228,7 +231,7 @@ def lr_page(c, d, ox, oy, cfg, copy="", qr=None):
     if nang:
         line(812, 790, 902, 790, 0.8, INK)
         t(857, 838, D(f"{nang:g}"), 14, BOLD, INK, "c", maxw=116)
-    money(num(d.get("rasid")), 724); money(num(d.get("hamali")), 786); money(num(d.get("total")), 847, 12.5)
+    money(num(d.get("rasid")), 724); money(num(d.get("hamali")), 786); money(num(d.get("total")), 849, 16)
     # ટ્રક / ઇન્વોઇસ (ભર્યું હોય તો જ)
     ex = [f"{k} {v}" for k, v in (("ટ્રક નં.", truck_fmt(d.get("truck"))), ("ઇન્વોઇસ:", d.get("invoice")), ("PO:", d.get("po_no")), ("કિંમત રૂા.", d.get("value"))) if v]
     ln2 = guj.wrap("   ".join(ex), TEXT, 7.6, 480 * p.kx, 2) if ex else []
@@ -625,7 +628,7 @@ def make_bill(b, cfg, states, qr=None):
         y = BOT
         R(X0, y - 24, X1 - X0, 24, tint)
         T(X0 + 8, y - 16, "શબ્દોમાં: " + guj.amount_words(amt), 9, maxw=345)
-        T(COL[6] - 6, y - 16.5, "કુલ રૂા.", 11, HEAD, PINK, "r"); T(X1 - 5, y - 16.5, D(inr(amt)), 12, HEAD, al="r", maxw=X1 - COL[6] - 8)
+        T(COL[6] - 6, y - 15.5, "કુલ રૂા.", 14, HEAD, PINK, "r"); T(X1 - 5, y - 15.5, D(inr(amt)), 15.5, HEAD, al="r", maxw=X1 - COL[6] - 8)
         y -= 24
         if rate:
             half = round(tax / 2, 2)
