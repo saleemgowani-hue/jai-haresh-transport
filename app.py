@@ -868,10 +868,30 @@ def page_saved():
     fl = b.selectbox("બતાવો", ["બધી", "ટ્રકમાં બાકી", "ટ્રકમાં ચડેલી"], key="sv_f")
     sh = [r for r in rows if match(q, hay(r)) and ofc in ("બધી", r.get("office")) and (fl == "બધી" or bool(r.get("truck")) == (fl == "ટ્રકમાં ચડેલી"))]
     st.write(f"**{D(len(sh))} રસીદ**")
-    df = lr_table(sh); st.dataframe(df, hide_index=True, width='stretch')
+    df = lr_table(sh)
+    st.caption("👇 યાદીમાં કોઈ પણ રસીદની લાઈન પર ક્લિક કરો, નીચે તેના ખોલો / સુધારો, PDF, પ્રિન્ટ બટન આવશે.")
+    try:
+        ev = st.dataframe(df, hide_index=True, width='stretch', on_select="rerun", selection_mode="single-row", key="sv_table")
+        sel = list(ev.selection.rows) if ev is not None else []
+    except TypeError:
+        st.dataframe(df, hide_index=True, width='stretch'); sel = []
     if not sh:
         return
-    r = sh[st.selectbox("રસીદ પસંદ કરો", range(len(sh)), format_func=lambda i: lr_label(sh[i]), key="sv_pick")]
+    jn = st.text_input("અથવા રસીદ નંબર લખો", key="sv_jump").strip().upper()
+    if jn:
+        hit = [i for i, x in enumerate(sh) if str(x.get("lr_no", "")).strip().upper() == jn]
+        if not hit:
+            st.caption("આ નંબરની રસીદ યાદીમાં નથી.")
+            return
+        pi = hit[0]
+    elif sel and sel[0] < len(sh):
+        pi = sel[0]
+    else:
+        st.info("ઉપર યાદીમાં રસીદની લાઈન પર ક્લિક કરો (અથવા રસીદ નંબર લખો).")
+        st.download_button("⬇️ આ યાદી CSV", df.to_csv(index=False).encode("utf-8-sig"), "LR_list.csv", "text/csv")
+        return
+    r = sh[pi]
+    st.markdown(f"**પસંદ કરેલી રસીદ: {lr_label(r)}**")
     a, b = st.columns(2)
     a.button("✏️ ખોલો / સુધારો", type="primary", width='stretch', on_click=edit_cb, args=(r,))
     pdf = lr_pdf(r)
