@@ -8,6 +8,13 @@ LAPTOP PAR CHALANA (Windows)
 4. "Shortcut to Desktop.bat" se desktop icon banta hai.
 Online chalane ke liye: SUPABASE_SETUP.txt
 
+DO ALAG LOGIN
+- Login page par "સીટી ઓફીસ" ya "નવાગામ" chunein, dono ka password alag hai.
+- City ko sab LR dikhti hain. Navagam ko sirf Navagam se book hui LR dikhti hain; memo aur company page unhe nahi dikhte.
+- Navagam ka password City wale login se "પાસવર્ડ" page par banta / badalta hai.
+- Memo page par "નવાગામ નો મેમો બનાવો" button: Navagam ki saari baaki LR ka alag memo ek click mein.
+- LR / memo / bill number apne aap aata hai. Do computer par saath save ho to agla khaali number khud lag jaata hai.
+
 ROZ KA KAAM
 1. નવી રસીદ  - Upar "સીટી ઓફીસ" ya "નવાગામ" chunein (ek baar chunne par us computer par wahi rehta hai), phir LR banayein.
                Samay system se apne aap aata hai. City wali LR par khaali box, Navagam wali par kaala box chhapta hai.

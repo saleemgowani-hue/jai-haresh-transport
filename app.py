@@ -100,16 +100,54 @@ def split_list(k):
 
 
 # ==================== ડેટા ====================
-def lrs(fresh=False):
+def main_office():
+    return (split_list("OFFICES") or [""])[0]
+
+
+def sub_offices():
+    return split_list("OFFICES")[1:]
+
+
+def my_office():
+    """આ login કઈ ઓફીસનો છે. ખાલી = મુખ્ય (સીટી), જેને બધું દેખાય."""
+    o = ss.get("office") or ""
+    return "" if o == main_office() else o
+
+
+def all_lrs(fresh=False):
+    """બધી ઓફીસની રસીદ (નંબર આપવા અને મેમો જોડવા માટે) - screen પર બતાવવા lrs() વાપરો."""
     return [pdfs.norm(r) for r in store.all_rows("L:", fresh)]
 
 
+def lrs(fresh=False):
+    """આ login ને દેખાય તે રસીદ: સીટી = બધી, નવાગામ = ફક્ત નવાગામની."""
+    o = my_office()
+    return [x for x in all_lrs(fresh) if not o or x.get("office") == o]
+
+
 def memos(fresh=False):
-    return store.all_rows("M:", fresh)
+    return [] if my_office() else store.all_rows("M:", fresh)
+
+
+def all_bills(fresh=False):
+    return store.all_rows("B:", fresh)
 
 
 def bills(fresh=False):
-    return store.all_rows("B:", fresh)
+    o = my_office()
+    return [b for b in all_bills(fresh) if not o or b.get("office") == o]
+
+
+def put_auto(save, no, auto, nxt):
+    """save(no) કરો. નંબર આપોઆપ આવેલો હોય અને એ જ વખતે બીજા computer એ લઈ લીધો હોય તો પછીનો નંબર લઈને ફરી સેવ."""
+    for _ in range(25):
+        try:
+            save(no); return no
+        except Dup:
+            if not auto:
+                raise
+            no = nxt()
+    raise Dup()
 
 
 def next_no(rows, field, start, prefix=""):
@@ -177,14 +215,15 @@ def load_date(r):
 
 def link_docs(kind, field, no, doc, chosen, extra, is_new):
     """મેમો / બિલ સેવ + તેની રસીદોમાં નંબર જોડો. બીજા મેમો/બિલમાં ગયેલી રસીદ ન લેવાય."""
-    fresh = {r["lr_no"]: r for r in lrs(True)}
+    fresh = {r["lr_no"]: r for r in all_lrs(True)}
     for n in chosen:
         if n not in fresh:
             raise ValueError(f"રસીદ {n} મળી નથી.")
         cur = str(fresh[n].get(field) or "")
         if cur and cur != no:
             raise ValueError(f"રસીદ {n} પહેલેથી નં. {cur} માં છે. સેવ થયું નથી.")
-    ups = [(f"L:{n}", {**fresh[n], field: no, **extra}) for n in chosen]
+    put = {k: v for k, v in extra.items() if v}        # ટ્રક હજી ન લખી હોય તો રસીદમાં લખેલી ટ્રક ભૂંસાય નહીં
+    ups = [(f"L:{n}", {**fresh[n], field: no, **put}) for n in chosen]
     clear = {k: "" for k in [field, *extra]}
     ups += [(f"L:{n}", {**r, **clear}) for n, r in fresh.items() if r.get(field) == no and n not in chosen]
     if is_new:
@@ -399,7 +438,7 @@ if "v" in st.query_params:
         elif kind == "bill":
             x = store.get("B:" + id_); pdf, nm = bill_pdf(x), fname("Bill", id_) + ".pdf"
         else:
-            t, d1, d2 = id_.split("~"); rs = truck_select(t, d1, d2)
+            t, d1, d2, *of_ = id_.split("~"); rs = [x for x in truck_select(t, d1, d2) if not of_ or x.get("office") == of_[0]]
             pdf, nm = pdfs.make_truck(t, rs, fmt_d(d1) if d1 == d2 else f"{fmt_d(d1)} થી {fmt_d(d2)}", cfg, driver_of(rs)), f"Truck {t}.pdf"
         st.download_button("📄 PDF ડાઉનલોડ", pdf, file_name=nm, mime="application/pdf", width='stretch', type="primary")
         import pymupdf
@@ -422,23 +461,36 @@ def pw_check(pw, stored):
     return bool(pw) and (ok or (bool(master) and hmac.compare_digest(pw.encode(), master.encode())))
 
 
-def pw_stored():
-    return (store.get("K:password") or {}).get("h", "")
+def pw_name(office):
+    return "password" if office in ("", main_office()) else "pw_" + office
+
+
+def pw_stored(office=""):
+    return (store.get("K:" + pw_name(office)) or {}).get("h", "")
+
+
+def login_ok(office):
+    ss["auth"] = True; ss["office"] = office; st.query_params["office"] = office; st.rerun()
 
 
 if not ss.get("auth"):
+    st.title("🚚 " + cfg("COMPANY_NAME"))
+    _of = split_list("OFFICES") or [""]
+    _q = st.query_params.get("office")
+    _id = st.radio("👤 લોગીન ID", _of, index=_of.index(_q) if _q in _of else 0, horizontal=True, key="login_id") if len(_of) > 1 else _of[0]
     try:
-        stored = pw_stored()
+        stored = pw_stored(_id)
     except Exception as e:
         st.error(f"ડેટાબેઝ ખુલ્યો નથી: {e}"); st.stop()
-    st.title("🚚 " + cfg("COMPANY_NAME"))
+    if not stored and _id != _of[0]:
+        st.info(f"'{_id}' નો પાસવર્ડ હજી બન્યો નથી. '{_of[0]}' થી લોગીન કરીને 🔐 પાસવર્ડ પેજમાં બનાવો."); st.stop()
     with st.form("login"):
         if stored:
-            st.subheader("🔐 પાસવર્ડ નાખો")
+            st.subheader(f"🔐 {_id} - પાસવર્ડ નાખો")
             p = st.text_input("પાસવર્ડ", type="password")
             if st.form_submit_button("🔓 ખોલો", type="primary", width='stretch'):
                 if pw_check(p, stored):
-                    ss["auth"] = True; st.rerun()
+                    login_ok(_id)
                 st.error("પાસવર્ડ ખોટો છે.")
         else:
             st.subheader("🔐 નવો પાસવર્ડ બનાવો")
@@ -451,7 +503,7 @@ if not ss.get("auth"):
                     st.error("બંને પાસવર્ડ સરખા નથી.")
                 else:
                     try:
-                        store.put("K:password", {"h": pw_hash(p1)}, new=True); ss["auth"] = True; st.rerun()
+                        store.put("K:password", {"h": pw_hash(p1)}, new=True); login_ok(_id)
                     except Dup:
                         st.error("પાસવર્ડ પહેલેથી બની ગયો છે. પેજ ફરી ખોલો.")
     st.stop()
@@ -509,6 +561,15 @@ TXT = ["frm", "to", "consignor", "consignee", "truck", "driver", "driver_mob", "
        "rasid", "hamali", "advance", "received", "invoice", "value", "po_no", "remark", "maker"]
 
 
+def default_office():
+    if my_office():
+        return my_office()
+    if any(store.kv(pw_name(o)).get("h") for o in sub_offices()):      # નવાગામનું અલગ login બની ગયું છે
+        return main_office()
+    q = st.query_params.get("office")
+    return ss.get("last_office") or (q if q in sub_offices() else None)
+
+
 def f_init(d=None):
     """ખાલી ફોર્મ, અથવા જૂની રસીદ edit માટે."""
     d = d or {}
@@ -516,7 +577,8 @@ def f_init(d=None):
         ss["f_" + k] = str(d.get(k) or "")
     if not d:
         ss["f_frm"] = cfg("FROM_DEFAULT"); ss["f_rasid"] = cfg("RASID_CHARGE"); ss["f_maker"] = ss.get("last_maker", "")
-    ss["f_lr_no"] = d.get("lr_no") or next_no(lrs(), "lr_no", "LR_START")
+    ss["f_lr_no"] = d.get("lr_no") or next_no(all_lrs(), "lr_no", "LR_START")
+    ss["f_auto"] = "" if d else ss["f_lr_no"]        # આપોઆપ આવેલો નંબર (હાથે બદલે તો આપોઆપ બંધ)
     ss["f_date"] = day(d.get("date")) or today()
     ss["f_ftype"] = d.get("ftype") if d.get("ftype") in FT else "TOPAY"
     ss["f_sign"] = bool(d.get("sign", True))
@@ -527,9 +589,8 @@ def f_init(d=None):
         for k in ("descr", "nang", "kg", "rate", "amount"):
             ss[f"f_{k}_{i}"] = str(it.get(k) or "")
         ss[f"f_runit_{i}"] = it.get("runit") if it.get("runit") in RU else "KG"
-    ofs = split_list("OFFICES")
     ss["f_time"] = d.get("time") or ""
-    ss["f_office"] = d.get("office") or None if d else (st.query_params.get("office") if st.query_params.get("office") in ofs else ss.get("last_office"))
+    ss["f_office"] = d.get("office") or None if d else default_office()
     ss["edit_lr"] = d.get("lr_no")
 
 
@@ -543,11 +604,11 @@ def new_lr_cb():
 def office_cb():
     """એક વાર પસંદ કરો - આ computer પર પછી એ જ રહે (link bookmark કરો તો કાયમ)."""
     if ss.get("f_office") and not ss.get("edit_lr"):
-        ss["last_office"] = ss["f_office"]; st.query_params["office"] = ss["f_office"]
+        ss["last_office"] = ss["f_office"]
 
 
 def edit_cb(d):
-    f_init(d); ss["page"] = "new"
+    ss.pop("last_saved", None); f_init(d); ss["page"] = "new"
 
 
 def kg_of(t):
@@ -674,7 +735,7 @@ def form_lr():
 
 
 def save_lr(d, then=None):
-    """સેવ / અપડેટ. then: 'print' | ('wa', નંબર)"""
+    """સેવ / અપડેટ. then: 'pdf' | 'print' | ('wa', નંબર). સફળ થાય તો ફોર્મ નવી રસીદ માટે ખાલી થાય."""
     no = d["lr_no"]; editing = ss.get("edit_lr") == no
     try:
         if editing:     # મેમો / બિલની કડી જળવાય; મેમોમાં હોય તો ટ્રક મેમોની જ રહે
@@ -684,40 +745,86 @@ def save_lr(d, then=None):
                 keep.update({k: old.get(k, "") for k in ("truck", "driver", "driver_mob")})
             store.put("L:" + no, {**d, **keep})
         else:
-            store.put("L:" + no, {**d, "memo_no": "", "memo_date": "", "bill_no": ""}, new=True)
-        ss["edit_lr"] = no; ss["f_time"] = d["time"]
-        party_save([{"name": d[w], "gstin": d[w + "_gst"], "mob": d[w + "_mob"]} for w in ("consignor", "consignee")])
-        flash("lr", "success", f"રસીદ {no} {'અપડેટ' if editing else 'સેવ'} થઈ ગઈ.")
-        if then == "print":
-            ss["do_print"] = "lr"
-        elif then:
-            try:
-                wa_send(lr_pdf(d), lr_name(d), then[1], lr_text(d)); flash("lr", "success", f"રસીદ {no} સેવ થઈ અને WhatsApp પર {wa_no(then[1])} ને મોકલી.")
-            except Exception as e:
-                flash("lr", "warning", f"રસીદ {no} સેવ થઈ, પણ WhatsApp પર ગઈ નહીં: {e}")
-        return True
+            if my_office():
+                d["office"] = my_office()
+            d["time"] = now_t()
+            got = put_auto(lambda n: store.put("L:" + n, {**d, "lr_no": n, "memo_no": "", "memo_date": "", "bill_no": ""}, new=True),
+                           no, ss.get("f_auto") == ss.get("f_lr_no"), lambda: next_no(all_lrs(True), "lr_no", "LR_START"))
+            d["lr_no"] = no = got
     except Dup:
-        flash("lr", "error", f"રસીદ નં. {no} બીજાએ હમણાં જ બનાવી લીધી છે - આ રસીદ સેવ થઈ નથી (ડાઉનલોડ થયેલી PDF વાપરશો નહીં). નવો નંબર નાખીને ફરી સેવ કરો.")
+        flash("lr", "error", f"રસીદ નં. {no} પહેલેથી બની ગઈ છે - આ રસીદ સેવ થઈ નથી. બીજો નંબર નાખો.")
+        return False
     except Exception as e:
         flash("lr", "error", f"રસીદ સેવ થઈ નથી: {e}")
-    return False
+        return False
+    msg = ("success", f"રસીદ નં. {no} {'અપડેટ' if editing else 'સેવ'} થઈ ગઈ. નીચે નવી રસીદ માટે ફોર્મ તૈયાર છે.")
+    try:
+        party_save([{"name": d[w], "gstin": d[w + "_gst"], "mob": d[w + "_mob"]} for w in ("consignor", "consignee")])
+        if isinstance(then, tuple):
+            wa_send(lr_pdf(d), lr_name(d), then[1], lr_text(d)); msg = ("success", f"રસીદ {no} સેવ થઈ અને WhatsApp પર {wa_no(then[1])} ને મોકલી.")
+    except Exception as e:
+        msg = ("warning", f"રસીદ {no} સેવ થઈ, પણ આ કામ બાકી રહ્યું: {e}")
+    ss["last_saved"] = no; ss["last_msg"] = msg; ss["last_do"] = then if isinstance(then, str) else ""; ss["_top"] = True
+    new_lr_cb()
+    return True
 
 
 def save_lr_now(then=None):
     """બટન દબાવતી વખતની તાજી વિગત (છેલ્લું ભરેલું ખાનું પણ) સાથે સેવ."""
-    if then == "pdf":
-        if save_lr(form_lr()):
-            ss["_lr_dl"] = True
-    else:
-        save_lr(form_lr(), then)
+    save_lr(form_lr(), then)
+
+
+def bill_button(box, r, key=None):
+    if BILL_ON:
+        other = bool(r.get("bill_no")) and not any(b["inv_no"] == r["bill_no"] for b in bills())
+        box.button("🧾 બિલ જુઓ" if r.get("bill_no") else "🧾 બિલ બનાવો", width='stretch', on_click=open_bill_cb, args=(r["lr_no"],), key=key, disabled=other,
+                   help="આ બિલ સીટી ઓફીસે બનાવેલું છે." if other else None)
+
+
+def scroll_top():
+    import streamlit.components.v1 as components
+    components.html("""<script>try{const m=window.parent.document.querySelector('[data-testid="stMain"]');if(m)m.scrollTo({top:0});}catch(e){}</script>""", height=0)
+
+
+def saved_panel():
+    """હમણાં સેવ થયેલી રસીદ: PDF / પ્રિન્ટ / WhatsApp. નીચેનું ફોર્મ નવી રસીદનું જ છે."""
+    r = next((x for x in lrs() if x["lr_no"] == ss.get("last_saved")), None)
+    if not r:
+        return
+    do = ss.pop("last_do", ""); pdf = lr_pdf(r); k, t = ss.get("last_msg") or ("success", "")
+    with st.container(border=True):
+        getattr(st, k)(t)
+        st.caption(lr_label(r))
+        a, b = st.columns(2)
+        a.download_button("📄 PDF ડાઉનલોડ", pdf, file_name=lr_name(r), mime="application/pdf", width='stretch', key="ls_pdf")
+        with b:
+            print_button(pdf, f"🖨️ રસીદ {r['lr_no']} પ્રિન્ટ", auto=do == "print")
+        wa_buttons(lr_text(r), [("લેનારને", r.get("consignee_mob")), ("મોકલનારને", r.get("consignor_mob"))])
+        a, b, c = st.columns(3)
+        a.button("✏️ સુધારો", width='stretch', on_click=edit_cb, args=(r,), key="ls_edit")
+        bill_button(b, r, "ls_bill")
+        try:
+            c.download_button("🔳 QR", pdfs.qr_png(lr_qr(r)), file_name=f"{ed(r['lr_no'])}_QR.png", mime="image/png", width='stretch', key="ls_qr")
+        except Exception:
+            pass
+        if do == "pdf":
+            _auto_dl(pdf, lr_name(r))
 
 
 def page_new():
     if "f_lr_no" not in ss:
         f_init()
+    if ss.pop("_top", None):
+        scroll_top()
     ed_no = ss.get("edit_lr")
     if ed_no:
-        st.info(f"✏️ રસીદ {ed_no} ખુલ્લી છે - ફેરફાર કરીને અપડેટ કરો. નવી રસીદ માટે નીચે 'નવી રસીદ' દબાવો.")
+        st.warning(f"✏️ જૂની રસીદ {ed_no} સુધારો છો.")
+        st.button("➕ આ છોડીને નવી રસીદ બનાવો", width='stretch', on_click=new_lr_cb, key="new_top")
+    else:
+        saved_panel()
+        if ss.get("f_auto") and ss["f_lr_no"] == ss["f_auto"]:      # બીજા computer એ નંબર લીધો હોય તો અહીં પણ આગળ વધે
+            ss["f_lr_no"] = ss["f_auto"] = next_no(all_lrs(), "lr_no", "LR_START")
+        st.markdown(f"### ➕ નવી રસીદ  {D(ss['f_lr_no'])}")
     with st.expander("🎤 બોલીને ભરો", expanded=not ed_no and ai.ready()):
         g = ss.get("audio_gen", 0)
         st.audio_input("માઈક દબાવી બોલો, પછી રોકો", key=f"mic_{g}")
@@ -729,9 +836,9 @@ def page_new():
     ofs = split_list("OFFICES")
     if ss.get("f_office") and ss["f_office"] not in ofs:
         ofs.append(ss["f_office"])
-    st.radio("📍 માલ ક્યાંથી બુક થયો?", ofs, index=None, key="f_office", horizontal=True, on_change=office_cb)
+    st.radio("📍 માલ ક્યાંથી બુક થયો?", ofs, index=None, key="f_office", horizontal=True, on_change=office_cb, disabled=bool(my_office()))
     c1, c2, c3 = st.columns([1.2, 1.2, 1])
-    c1.text_input("રસીદ નં. (LR No.)", key="f_lr_no", disabled=bool(ed_no))
+    c1.text_input("રસીદ નં. (LR No.)", key="f_lr_no", disabled=bool(ed_no), help="આપોઆપ આવે છે. બે computer પર સાથે રસીદ બને તો સેવ વખતે પછીનો ખાલી નંબર જાતે લાગી જાય.")
     c2.date_input("તારીખ", key="f_date", format="DD-MM-YYYY")
     c3.text_input("સમય (આપોઆપ)", value=pdfs.tm(ss.get("f_time") or ("" if ed_no else now_t())), disabled=True, help="રસીદ સેવ થાય તે સમય system માંથી આવે છે. પછી સુધારો તો પણ મૂળ સમય જ રહે.")
     pl = place_names(); c1, c2 = st.columns(2)      # દરેક હાર અલગ - મોબાઈલમાં ક્રમ સાચો રહે
@@ -787,7 +894,7 @@ def page_new():
     bad = ""
     if not d["lr_no"]:
         bad = "રસીદ નં. નાખો."
-    elif not ed_no and any(r["lr_no"] == d["lr_no"] for r in lrs()):
+    elif not ed_no and ss["f_lr_no"] != ss.get("f_auto") and any(r["lr_no"] == d["lr_no"] for r in all_lrs()):
         bad = f"રસીદ નં. {d['lr_no']} પહેલેથી બની ગઈ છે. બીજો નંબર નાખો."
     elif not d["office"] and not ed_no:
         bad = "માલ ક્યાંથી બુક થયો તે ઉપર પસંદ કરો."
@@ -801,26 +908,15 @@ def page_new():
     a, b = st.columns(2)
     a.button(f"💾 {w} + 📄 PDF", type="primary", width='stretch', on_click=save_lr_now, args=("pdf",), disabled=bool(bad))
     b.button(f"💾 {w} + 🖨️ પ્રિન્ટ", width='stretch', on_click=save_lr_now, args=("print",), disabled=bool(bad))
-    if ss.pop("_lr_dl", None):
-        _auto_dl(pdf, lr_name(d))
-        st.download_button("⬇️ PDF ડાઉનલોડ ન થઈ હોય તો અહીં દબાવો", pdf, file_name=lr_name(d), mime="application/pdf", width='stretch', key="lr_dl_again")
     if wa_api():
         to = d["consignee_mob"] or d["consignor_mob"] or cfg("WA_TO")
         if len(wa_no(to)) >= 10:
             st.button(f"💾 {w} + 📲 PDF WhatsApp પર મોકલો ({wa_no(to)})", width='stretch', on_click=save_lr_now, args=(("wa", to),), disabled=bool(bad))
     show("lr")
-    if ss.pop("do_print", None) == "lr":
-        print_button(pdf, "🖨️ રસીદ પ્રિન્ટ કરો", auto=True)
     if ed_no:
         wa_buttons(lr_text(d), [("લેનારને", d["consignee_mob"]), ("મોકલનારને", d["consignor_mob"])])
-        if BILL_ON:
-            st.button("🧾 આ રસીદનું બિલ બનાવો", width='stretch', on_click=open_bill_cb, args=(ed_no,))
-    a, b = st.columns(2)
-    a.button("➕ નવી રસીદ (ફોર્મ સાફ)", width='stretch', on_click=new_lr_cb)
-    try:
-        b.download_button("🔳 QR (PNG)", pdfs.qr_png(lr_qr(d)), file_name=f"{ed(d['lr_no']) or 'LR'}_QR.png", mime="image/png", width='stretch')
-    except Exception:
-        pass
+        bill_button(st, next((x for x in lrs() if x["lr_no"] == ed_no), d))
+    st.button("➕ નવી રસીદ (ફોર્મ સાફ)", width='stretch', on_click=new_lr_cb)
     preview(pdf, "👁️ રસીદનો પ્રિવ્યૂ", expanded=bool(ed_no))
 
 
@@ -866,7 +962,7 @@ def page_saved():
     ofc = c.selectbox("બુકીંગ", ["બધી"] + split_list("OFFICES"), key="sv_o")
     q = a.text_input("🔎 શોધો (નંબર, નામ, ગામ, ટ્રક...)", key="sv_q")
     fl = b.selectbox("બતાવો", ["બધી", "ટ્રકમાં બાકી", "ટ્રકમાં ચડેલી"], key="sv_f")
-    sh = [r for r in rows if match(q, hay(r)) and ofc in ("બધી", r.get("office")) and (fl == "બધી" or bool(r.get("truck")) == (fl == "ટ્રકમાં ચડેલી"))]
+    sh = [r for r in rows if match(q, hay(r)) and ofc in ("બધી", r.get("office")) and (fl == "બધી" or bool(r.get("truck") or r.get("memo_no")) == (fl == "ટ્રકમાં ચડેલી"))]
     st.write(f"**{D(len(sh))} રસીદ**")
     df = lr_table(sh)
     st.caption("👇 યાદીમાં કોઈ પણ રસીદની લાઈન પર ક્લિક કરો, નીચે તેના ખોલો / સુધારો, PDF, પ્રિન્ટ બટન આવશે.")
@@ -900,8 +996,7 @@ def page_saved():
     a, b = st.columns(2)
     with a:
         print_button(pdf, f"🖨️ રસીદ {r['lr_no']} પ્રિન્ટ")
-    if BILL_ON:
-        b.button("🧾 બિલ જુઓ" if r.get("bill_no") else "🧾 બિલ બનાવો", width='stretch', on_click=open_bill_cb, args=(r["lr_no"],))
+    bill_button(b, r)
     wa_buttons(lr_text(r), [("લેનારને", r.get("consignee_mob")), ("મોકલનારને", r.get("consignor_mob"))])
     st.download_button("⬇️ આ યાદી CSV", df.to_csv(index=False).encode("utf-8-sig"), "LR_list.csv", "text/csv")
     preview(pdf)
@@ -912,6 +1007,7 @@ def m_load(no=None):
     m = next((x for x in memos() if x["no"] == no), None) if no else None
     m = m or {}
     ss["m_no"] = m.get("no") or next_no(memos(), "no", "MEMO_START")
+    ss["m_auto"] = "" if m else ss["m_no"]
     ss["m_date"] = day(m.get("date")) or today()
     for k in ("truck", "driver", "driver_mob", "to", "remark"):
         ss["m_" + k] = m.get(k) or ""
@@ -943,9 +1039,10 @@ def m_range_cb():
 def m_save(m, then=None):
     new = ss.get("m_edit") != m["no"]
     try:
-        link_docs("M", "memo_no", m["no"], m, m["lrs"], {"truck": m["truck"], "driver": m["driver"], "driver_mob": m["driver_mob"], "memo_date": m["date"]}, new)
-        ss["m_edit"] = m["no"]; ss["m_goto"] = m["no"]
-        flash("memo", "success", f"મેમો {m['no']} સેવ થયો: {len(m['lrs'])} રસીદ ટ્રક {truck_fmt(m['truck'])} માં ચડી.")
+        m["no"] = put_auto(lambda n: link_docs("M", "memo_no", n, {**m, "no": n}, m["lrs"], {"truck": m["truck"], "driver": m["driver"], "driver_mob": m["driver_mob"], "memo_date": m["date"]}, new),
+                           m["no"], new and ss.get("m_auto") == m["no"], lambda: next_no(memos(True), "no", "MEMO_START"))
+        ss["m_edit"] = m["no"]; ss["m_goto"] = m["no"]; ss["_m_no"] = m["no"]
+        flash("memo", "success", f"મેમો {m['no']} સેવ થયો: {len(m['lrs'])} રસીદ" + (f" ટ્રક {truck_fmt(m['truck'])} માં ચડી." if m["truck"] else ". ટ્રક નંબર નીચે ભરીને અપડેટ કરી શકો."))
         if then:
             ss["do_print"] = "memo"
     except Dup:
@@ -956,7 +1053,7 @@ def m_save(m, then=None):
 
 def m_delete(no):
     try:
-        ups = [(f"L:{r['lr_no']}", {**r, "memo_no": "", "memo_date": "", "truck": "", "driver": "", "driver_mob": ""}) for r in lrs(True) if r.get("memo_no") == no]
+        ups = [(f"L:{r['lr_no']}", {**r, "memo_no": "", "memo_date": "", "truck": "", "driver": "", "driver_mob": ""}) for r in all_lrs(True) if r.get("memo_no") == no]
         store.put_many(ups); store.delete("M:" + no)
         m_load(); ss["m_goto"] = "__new__"; flash("memo", "success", f"મેમો {no} કાઢી નાખ્યો. તેની {len(ups)} રસીદ ફરી ટ્રકમાં બાકી છે.")
     except Exception as e:
@@ -1012,9 +1109,49 @@ def m_tick(r):
     st.checkbox(m_line(r), key=k, on_change=m_tick_cb, args=(r["lr_no"],))
 
 
+def m_new_cb():
+    m_load(); ss["m_goto"] = "__new__"
+
+
+def m_quick_cb(office):
+    """એક ક્લિક: આ ઓફીસથી બુક થયેલ, હજી કોઈ મેમોમાં ન હોય તેવી બધી રસીદનો અલગ મેમો."""
+    rows = lr_sort([x for x in lrs(True) if x.get("office") == office and not x.get("memo_no")])
+    if not rows:
+        flash("memo", "warning", f"{office} ની કોઈ રસીદ મેમો માટે બાકી નથી."); return
+    m_load()
+    vs = uniq(x.get("to") for x in rows); ts = {tnorm(x.get("truck")) for x in rows}
+    t = tnorm(ss.get("mq_truck")) or (ts.pop() if len(ts) == 1 else "")
+    m = {"no": ss["m_no"], "date": str(today()), "truck": t, "driver": str(ss.get("mq_driver") or "") if ss.get("mq_truck") else "", "driver_mob": str(ss.get("mq_driver_mob") or "") if ss.get("mq_truck") else "",
+         "to": vs[0] if len(vs) == 1 else "", "remark": f"{office} બુકીંગ", "lrs": [x["lr_no"] for x in rows]}
+    m_save(m)
+    if ss.get("m_edit") == m["no"]:
+        m_load(m["no"]); ss["m_centre"] = "*"; ss["_autodl"] = "dfr1028"; ss["_top"] = True
+        for k in ("mq_truck", "mq_driver", "mq_driver_mob"):
+            ss.pop(k, None)
+
+
+def quick_memo():
+    for o in sub_offices():
+        rows = [x for x in lrs() if x.get("office") == o and not x.get("memo_no")]
+        with st.container(border=True):
+            st.markdown(f"**🟠 {o} થી બુક થયેલ માલનો અલગ મેમો**  -  {D(len(rows))} રસીદ, {D(f'{sum(map(nangs, rows)):g}')} નંગ બાકી")
+            a, b = st.columns([1, 1.5], vertical_alignment="bottom")
+            combo(a, "ટ્રક નં. (ખબર હોય તો)", trucks(), "mq_truck", ph="GJ03AB1234", then=truck_cb, args=("mq_truck",), g=False, fmt=truck_fmt)
+            b.button(f"⚡ {o} નો મેમો બનાવો ({D(len(rows))} રસીદ)", type="primary", width='stretch', on_click=m_quick_cb, args=(o,), disabled=not rows, key="mq_" + o)
+        break      # એક જ પેટા ઓફીસ માટે ઝડપી બટન; બાકી માટે નીચે 'ક્યાંથી બુક થયેલ?' વાપરો
+
+
 def page_memo():
     if "m_no" not in ss:
         m_load()
+    if ss.pop("_top", None):
+        scroll_top()
+    if "_m_no" in ss:
+        ss["m_no"] = ss.pop("_m_no")
+    if not ss.get("m_edit") and ss.get("m_auto") and ss["m_no"] == ss["m_auto"]:
+        ss["m_no"] = ss["m_auto"] = next_no(memos(), "no", "MEMO_START")
+    if not ss.get("m_edit"):
+        quick_memo()
     ms = sorted(memos(), key=lambda m: (m.get("date", ""), len(m["no"]), m["no"]), reverse=True)
     opts = ["__new__"] + [m["no"] for m in ms]; by = {m["no"]: m for m in ms}
     if "m_goto" in ss:
@@ -1026,7 +1163,9 @@ def page_memo():
     if "msg_memo" in ss:
         getattr(st, ss["msg_memo"][0])(ss["msg_memo"][1])
     if ss.get("m_edit"):
-        st.button("➕ આ જ સેન્ટરની બાકી રસીદ બીજી ટ્રકમાં ચડાવો (નવો મેમો)", width='stretch', on_click=m_next_cb)
+        a, b = st.columns([1.6, 1])
+        a.button("➕ આ જ સેન્ટરની બાકી રસીદ બીજી ટ્રકમાં ચડાવો (નવો મેમો)", width='stretch', on_click=m_next_cb)
+        b.button("➕ નવો ખાલી મેમો", width='stretch', on_click=m_new_cb)
 
     # ---- ૧. સેન્ટર ----
     st.markdown("#### ૧. સેન્ટર પસંદ કરો")
@@ -1186,7 +1325,7 @@ def page_truck():
     b.download_button("📥 Excel રિપોર્ટ", x, file_name=fn + ".xlsx", mime=XLSX, width='stretch')
     with c:
         print_button(pdf, "🖨️ પ્રિન્ટ")
-    u = view_link("truck", f"{t}~{d1}~{d2}")
+    u = view_link("truck", f"{t}~{d1}~{d2}" + (f"~{my_office()}" if my_office() else ""))
     wa_buttons("\n".join([f"*{cfg('COMPANY_NAME')}*", f"ટ્રક {truck_fmt(t)} - {per}"] + [f"{r['lr_no']}: {r.get('consignee')} ({r.get('to')}) - {goods(r)} {nangs(r):g} નંગ" for r in sel[:40]] +
                          [f"કુલ {len(sel)} રસીદ, {sum(map(nangs, sel)):g} નંગ, વસુલી રૂા. {inr(sum(map(recover, sel)))}"] + ([f"રિપોર્ટ જુઓ: {u}"] if u and mode != "trip" else [])))
     preview(pdf)
@@ -1208,7 +1347,8 @@ def b_load(b=None, lr=None):
     b = b or {}
     for k in BK:
         ss["b_" + k] = str(b.get(k) or "")
-    ss["b_inv_no"] = b.get("inv_no") or next_no(bills(), "inv_no", "BILL_START", cfg("BILL_PREFIX"))
+    ss["b_inv_no"] = b.get("inv_no") or next_no(all_bills(), "inv_no", "BILL_START", cfg("BILL_PREFIX"))
+    ss["b_auto"] = "" if b else ss["b_inv_no"]; ss["b_office"] = (b.get("office") or main_office()) if b else (my_office() or main_office())
     ss["b_inv_date"] = day(b.get("inv_date")) or today()
     ss["b_hsn"] = b.get("hsn") or "996791"; ss["b_tax"] = b.get("tax") if b.get("tax") in TAX else "NONE"
     ss["b_state"] = b.get("buyer_state") if b.get("buyer_state") in STATES else "24"
@@ -1269,8 +1409,9 @@ def open_bill_cb(lr_no):
 def b_save(b, then=None):
     new = ss.get("b_edit") != b["inv_no"]
     try:
-        link_docs("B", "bill_no", b["inv_no"], b, b["lrs"], {}, new)
-        ss["b_edit"] = b["inv_no"]
+        b["inv_no"] = put_auto(lambda n: link_docs("B", "bill_no", n, {**b, "inv_no": n}, b["lrs"], {}, new), b["inv_no"], new and nokey(ss.get("b_auto")) == b["inv_no"],
+                               lambda: nokey(next_no(all_bills(True), "inv_no", "BILL_START", cfg("BILL_PREFIX"))))
+        ss["b_edit"] = b["inv_no"]; ss["_b_no"] = b["inv_no"]
         party_save([{"name": b["buyer"], "gstin": b["buyer_gstin"], "addr": b["buyer_addr"], "state": b["buyer_state"], "tax": b["tax"]}] +
                    ([] if b["ship_same"] else [{"name": b["shipto"], "gstin": b["ship_gstin"], "addr": b["ship_addr"]}]))
         flash("bill", "success", f"બિલ {b['inv_no']} સેવ થયું.")
@@ -1285,6 +1426,10 @@ def b_save(b, then=None):
 def page_bill():
     if "b_inv_no" not in ss:
         b_load()
+    if "_b_no" in ss:
+        ss["b_inv_no"] = ss.pop("_b_no")
+    if not ss.get("b_edit") and ss.get("b_auto") and ss["b_inv_no"] == ss["b_auto"]:
+        ss["b_inv_no"] = ss["b_auto"] = next_no(all_bills(), "inv_no", "BILL_START", cfg("BILL_PREFIX"))
     if ss.get("b_edit"):
         st.info(f"✏️ બિલ {ss['b_edit']} ખુલ્લું છે."); st.button("➕ નવું બિલ", on_click=b_load)
     fr = {r["lr_no"]: r for r in lrs() if not r.get("bill_no") or r.get("bill_no") == ss.get("b_edit")}
@@ -1318,12 +1463,12 @@ def page_bill():
         a.text_input("ટ્રક નં.", key="b_vehicle"); b.text_input("ગામ", key="b_dest"); a.text_input("ઓર્ડર નં.", key="b_order"); b.text_input("સંદર્ભ (Reference)", key="b_ref")
         a.text_input("HSN/SAC", key="b_hsn"); gtext(b, "નોંધ", "b_remarks"); st.checkbox("✍️ ડિજીટલ સહી", key="b_sign")
     bl = {k: str(ss.get("b_" + k) or "").strip() for k in BK}
-    bl.update(inv_no=nokey(bl["inv_no"]), inv_date=str(ss["b_inv_date"]), tax=ss["b_tax"], buyer_state=ss["b_state"], ship_same=ss["b_same"], sign=ss["b_sign"], who=ss["b_who"], lrs=list(sel),
+    bl.update(inv_no=nokey(bl["inv_no"]), inv_date=str(ss["b_inv_date"]), tax=ss["b_tax"], buyer_state=ss["b_state"], ship_same=ss["b_same"], sign=ss["b_sign"], who=ss["b_who"], office=ss.get("b_office") or main_office(), lrs=list(sel),
               lines=[{"lr_no": n, "date": fr[n].get("date"), **{k: str(ss.get(f"b_l{k}_{n}") or "").strip() for k in ("descr", "qty", "rate", "amount")}} for n in sel])
     rate, igst, amt, tax = pdfs.bill_calc(bl, cfg)
     st.markdown(f"#### બિલ કુલ: રૂા. {D(inr(amt))}" + (f"   ({'IGST' if igst else 'CGST+SGST'} 5% RCM: રૂા. {D(inr(tax))} - કુલમાં નથી)" if rate else ""))
     bad = "રસીદ પસંદ કરો." if not sel else "બિલ નં. નાખો." if not bl["inv_no"] else "પાર્ટીનું નામ નાખો." if not bl["buyer"] else \
-        f"બિલ નં. {bl['inv_no']} પહેલેથી છે." if not ss.get("b_edit") and any(x["inv_no"] == bl["inv_no"] for x in bills()) else ""
+        f"બિલ નં. {bl['inv_no']} પહેલેથી છે." if not ss.get("b_edit") and any(x["inv_no"] == bl["inv_no"] for x in all_bills()) else ""
     if bad:
         st.warning("⚠️ " + bad)
     else:
@@ -1444,10 +1589,10 @@ def rg_add():
     no = nokey(ss["rg_no"]); man = list(store.kv("register") or [])
     if not no or not (ss["rg_cnor"].strip() or ss["rg_cnee"].strip()):
         flash("rg", "error", "રસીદ નં. અને મોકલનાર કે લેનારનું નામ જરૂરી છે."); return
-    if any(r["lr_no"] == no for r in lrs()) or any(r["lr_no"] == no for r in man):
+    if any(r["lr_no"] == no for r in all_lrs()) or any(r["lr_no"] == no for r in man):
         flash("rg", "error", f"રસીદ {no} રજીસ્ટરમાં પહેલેથી છે."); return
     g = guj.to_guj if ss.get("auto_gu", True) else str
-    man.append({"date": str(ss["rg_date"]), "lr_no": no, "consignor": g(ss["rg_cnor"].strip()), "consignee": g(ss["rg_cnee"].strip()), "frm": g(ss["rg_frm"].strip()), "to": g(ss["rg_to"].strip()), "truck": tnorm(ss["rg_truck"])})
+    man.append({"date": str(ss["rg_date"]), "lr_no": no, "consignor": g(ss["rg_cnor"].strip()), "consignee": g(ss["rg_cnee"].strip()), "frm": g(ss["rg_frm"].strip()), "to": g(ss["rg_to"].strip()), "truck": tnorm(ss["rg_truck"]), "office": my_office() or main_office()})
     store.kv_set("register", man); flash("rg", "success", f"રસીદ {no} રજીસ્ટરમાં ઉમેરાઈ.")
     for k in ("no", "cnor", "cnee", "frm", "to", "truck"):
         ss["rg_" + k] = ""
@@ -1465,7 +1610,8 @@ def page_register():
         a.text_input("મોકલનાર", key="rg_cnor"); b.text_input("લેનાર", key="rg_cnee"); a.text_input("ક્યાંથી", key="rg_frm"); b.text_input("ગામ", key="rg_to"); a.text_input("ટ્રક નં.", key="rg_truck")
         st.form_submit_button("રજીસ્ટરમાં ઉમેરો", type="primary", width='stretch', on_click=rg_add)
     show("rg")
-    man = [r for r in store.kv("register") or [] if r["lr_no"] not in {x["lr_no"] for x in lrs()}]
+    have = {x["lr_no"] for x in all_lrs()}
+    man = [r for r in store.kv("register") or [] if r["lr_no"] not in have and (not my_office() or r.get("office") == my_office())]
     rows = lrs() + [dict(r, _m=1) for r in man]
     d1, d2 = period_pick("rg", [r.get("date") for r in rows])
     rows = sorted([r for r in rows if d1 <= str(r.get("date")) <= d2], key=lambda r: (r.get("date", ""), r["lr_no"]))
@@ -1589,17 +1735,35 @@ def page_company():
 
 
 def page_password():
+    me = my_office() or main_office()
+    st.markdown(f"#### {me} નો પાસવર્ડ બદલો")
     with st.form("pw", clear_on_submit=True):
         o = st.text_input("જૂનો પાસવર્ડ", type="password"); a = st.text_input("નવો પાસવર્ડ", type="password"); b = st.text_input("નવો પાસવર્ડ ફરીથી", type="password")
         if st.form_submit_button("💾 પાસવર્ડ બદલો", type="primary", width='stretch'):
-            if not pw_check(o, pw_stored()):
+            if not pw_check(o, pw_stored(me)):
                 st.error("જૂનો પાસવર્ડ ખોટો છે.")
             elif len(a) < 4 or a != b:
                 st.error("નવો પાસવર્ડ ઓછામાં ઓછા 4 અક્ષરનો અને બંને વાર સરખો હોવો જોઈએ.")
             else:
-                store.put("K:password", {"h": pw_hash(a)}); st.success("પાસવર્ડ બદલાઈ ગયો.")
+                store.put("K:" + pw_name(me), {"h": pw_hash(a)}); st.success("પાસવર્ડ બદલાઈ ગયો.")
+    if not my_office():
+        for of in sub_offices():
+            has = bool(pw_stored(of))
+            st.markdown(f"#### {of} નું લોગીન " + ("✅ ચાલુ છે" if has else "- હજી બન્યું નથી"))
+            st.caption(f"{of} વાળા લોગીન વખતે '{of}' પસંદ કરીને આ પાસવર્ડ નાખે. તેમને ફક્ત {of} થી બુક થયેલ રસીદ દેખાશે; {me} ને બધું દેખાશે.")
+            with st.form("pw_" + of, clear_on_submit=True):
+                a = st.text_input(f"{of} નો {'નવો ' if has else ''}પાસવર્ડ", type="password"); b = st.text_input("ફરીથી", type="password")
+                if st.form_submit_button("💾 પાસવર્ડ " + ("બદલો" if has else "બનાવો"), width='stretch'):
+                    if len(a) < 4 or a != b:
+                        st.error("પાસવર્ડ ઓછામાં ઓછા 4 અક્ષરનો અને બંને વાર સરખો હોવો જોઈએ.")
+                    elif pw_check(a, pw_stored()):
+                        st.error(f"{me} ના પાસવર્ડથી અલગ પાસવર્ડ રાખો, નહીં તો {of} વાળા {me} થી પણ ખોલી શકશે.")
+                    else:
+                        store.put("K:" + pw_name(of), {"h": pw_hash(a)}); st.success(f"{of} નો પાસવર્ડ સેવ થયો.")
     if st.button("🚪 Logout", width='stretch'):
-        ss["auth"] = False; st.rerun()
+        for k in list(ss.keys()):
+            del ss[k]
+        st.rerun()
 
 
 # ==================== મેનુ ====================
@@ -1607,8 +1771,29 @@ PAGES = {"new": ("📝 નવી રસીદ", page_new), "saved": ("📂 સ�
          "party": ("🏢 પાર્ટી", page_party), "register": ("📒 રજીસ્ટર", page_register), "report": ("📊 રિપોર્ટ", page_report), "company": ("⚙️ કંપની વિગત", page_company), "password": ("🔐 પાસવર્ડ", page_password)}
 if not BILL_ON:
     PAGES.pop("bill"); PAGES.pop("bills")
+if my_office():      # મેમો અને કંપની વિગત ફક્ત સીટી ઓફીસ
+    PAGES.pop("memo"); PAGES.pop("company")
+if ss.get("page") not in PAGES:
+    ss["page"] = "new"
+
+
+def menu_cb():
+    """મેનુમાંથી પેજ ખોલો એટલે હંમેશાં નવું ફોર્મ (જૂની રસીદ / મેમો / બિલ ખુલ્લું ન રહે)."""
+    p = ss.get("page")
+    if p == "new":
+        ss.pop("last_saved", None)
+        if ss.get("edit_lr"):
+            new_lr_cb()
+    elif p == "memo" and ss.get("m_edit"):
+        m_new_cb()
+    elif p == "bill" and ss.get("b_edit"):
+        b_load()
+
+
 st.markdown(f"<h2 style='color:#9E175C;margin:0;padding:0'>🚚 {cfg('COMPANY_NAME')}</h2>", unsafe_allow_html=True)
-page = st.radio("મેનુ", list(PAGES), key="page", horizontal=True, label_visibility="collapsed", format_func=lambda k: PAGES[k][0])
+if sub_offices():
+    st.caption(f"👤 {my_office() or main_office()}")
+page = st.radio("મેનુ", list(PAGES), key="page", on_change=menu_cb, horizontal=True, label_visibility="collapsed", format_func=lambda k: PAGES[k][0])
 try:
     PAGES[page][1]()
 except Exception as e:
