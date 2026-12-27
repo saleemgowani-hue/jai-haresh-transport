@@ -1767,12 +1767,76 @@ def page_password():
 
 
 # ==================== મેનુ ====================
+def _bk_rows():
+    """store ni badhi rows (password sivay): [(key, data_json, updated)]."""
+    if store._sb():
+        out, off = [], 0
+        while True:
+            j = store._req("GET", {"select": "lr_no,data,updated", "order": "lr_no.asc", "limit": 1000, "offset": off}).json()
+            out += [(x["lr_no"], x["data"], x.get("updated") or "") for x in j]
+            if len(j) < 1000:
+                break
+            off += 1000
+    else:
+        c = store._db(); out = c.execute("select lr_no,data,updated from store").fetchall(); c.close()
+    return [r for r in out if r[0] != "K:password"]
+
+
+def page_backup():
+    st.subheader("💾 ડેટા બેકઅપ / રિસ્ટોર")
+    st.caption("અઠવાડિયામાં ઓછામાં ઓછું એક વાર બેકઅપ ડાઉનલોડ કરીને મોબાઇલ / કમ્પ્યુટર / Google Drive માં રાખો. 🔒 પાસવર્ડ બેકઅપ ફાઈલમાં જતો નથી.")
+    st.markdown("#### 1️⃣ બેકઅપ ડાઉનલોડ")
+    if st.button("📦 બેકઅપ તૈયાર કરો", type="primary", key="bk_make"):
+        try:
+            with st.spinner("બધો ડેટા ભેગો થાય છે..."):
+                rows = _bk_rows()
+                made = dt.datetime.now().isoformat(timespec="seconds")
+                bk = {"app": "VoiceLR-JH", "made": made, "version": 1, "rows": [{"lr_no": k, "data": d, "updated": u} for k, d, u in rows]}
+                st.session_state["_bk"] = (json.dumps(bk, ensure_ascii=False).encode("utf-8"), made,
+                                           sum(1 for k, _, _ in rows if k.startswith("L:")), sum(1 for k, _, _ in rows if k.startswith("B:")))
+        except Exception as e:
+            st.error(f"બેકઅપ બન્યો નહીં: {e}")
+    if st.session_state.get("_bk"):
+        js, made, nl, nb = st.session_state["_bk"]
+        st.success(f"બેકઅપ તૈયાર ({made[:16].replace('T', ' ')}): {nl} રસીદ, {nb} બિલ.")
+        st.download_button("⬇️ પૂરો બેકઅપ (.json)", js, f"JH_Backup_{made[:16].replace(':', '-').replace('T', '_')}.json", "application/json",
+                           use_container_width=True, key="bk_dl_json")
+    st.divider()
+    st.markdown("#### 2️⃣ બેકઅપમાંથી ડેટા પાછો લાવો (રિસ્ટોર)")
+    st.caption("પહેલાં લીધેલી .json બેકઅપ ફાઈલ પસંદ કરો. ફાઈલની રસીદ / બિલ પાછા આવશે. અત્યારે જે ડેટા છે અને ફાઈલમાં નથી તે ભૂંસાશે નહીં.")
+    up = st.file_uploader("બેકઅપ ફાઈલ (.json)", type=["json"], key="bk_up")
+    if up is not None:
+        try:
+            bk = json.loads(up.getvalue().decode("utf-8"))
+            assert isinstance(bk, dict) and isinstance(bk.get("rows"), list)
+        except Exception:
+            st.error("આ સાચી બેકઅપ ફાઈલ નથી.")
+            return
+        rows = [x for x in bk["rows"] if x.get("lr_no") and x["lr_no"] != "K:password"]
+        st.info(f"ફાઈલ: {str(bk.get('made', ''))[:16].replace('T', ' ')} – {sum(1 for x in rows if x['lr_no'].startswith('L:'))} રસીદ, {sum(1 for x in rows if x['lr_no'].startswith('B:'))} બિલ.")
+        ok = st.checkbox("હા, આ બેકઅપનો ડેટા સોફ્ટવેરમાં પાછો નાખવો છે", key="bk_ok")
+        if st.button("♻️ રિસ્ટોર કરો", type="primary", disabled=not ok, key="bk_restore"):
+            try:
+                items = []
+                for x in rows:
+                    try:
+                        items.append((x["lr_no"], json.loads(x["data"])))
+                    except Exception:
+                        pass
+                for i in range(0, len(items), 500):
+                    store.put_many(items[i:i + 500])
+                st.cache_data.clear()
+                st.success(f"✅ {len(items)} વસ્તુ પાછી આવી ગઈ. 'સેવ રસીદ' / 'સેવ બિલ' માં જુઓ.")
+            except Exception as e:
+                st.error(f"રિસ્ટોર થયો નહીં: {e}")
+
+
 PAGES = {"new": ("📝 નવી રસીદ", page_new), "saved": ("📂 સેવ રસીદ", page_saved), "memo": ("🚛 મેમો", page_memo), "truck": ("🔎 ટ્રક રિપોર્ટ", page_truck), "bill": ("🧾 બિલ", page_bill), "bills": ("🗂️ સેવ બિલ", page_bills),
-         "party": ("🏢 પાર્ટી", page_party), "register": ("📒 રજીસ્ટર", page_register), "report": ("📊 રિપોર્ટ", page_report), "company": ("⚙️ કંપની વિગત", page_company), "password": ("🔐 પાસવર્ડ", page_password)}
+         "party": ("🏢 પાર્ટી", page_party), "register": ("📒 રજીસ્ટર", page_register), "report": ("📊 રિપોર્ટ", page_report), "company": ("⚙️ કંપની વિગત", page_company), "backup": ("💾 બેકઅપ", page_backup), "password": ("🔐 પાસવર્ડ", page_password)}
 if not BILL_ON:
     PAGES.pop("bill"); PAGES.pop("bills")
-if my_office():      # મેમો અને કંપની વિગત ફક્ત સીટી ઓફીસ
-    PAGES.pop("memo"); PAGES.pop("company")
+if my_office():      # મેમો, કંપની વિગત અને બેકઅપ ફક્ત સીટી ઓફીસ
+    PAGES.pop("memo"); PAGES.pop("company"); PAGES.pop("backup")
 if ss.get("page") not in PAGES:
     ss["page"] = "new"
 
