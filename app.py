@@ -469,12 +469,29 @@ def pw_stored(office=""):
     return (store.get("K:" + pw_name(office)) or {}).get("h", "")
 
 
+def _login_header(name, emoji="🚚", logo_file="logo.png"):
+    """Login page par beech mein company ka logo aur naam (logo na ho to purana title)."""
+    import base64, html as _h
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), logo_file)
+    if os.path.exists(p):
+        try:
+            b64 = base64.b64encode(open(p, "rb").read()).decode()
+            st.markdown(
+                f'<div style="text-align:center;margin:6px 0 2px"><img src="data:image/png;base64,{b64}" '
+                f'style="max-height:140px;max-width:85%;object-fit:contain"></div>'
+                f'<h2 style="text-align:center;margin:4px 0 10px">{_h.escape(str(name))}</h2>', unsafe_allow_html=True)
+            return
+        except Exception:
+            pass
+    st.title(f"{emoji} {name}")
+
+
 def login_ok(office):
     ss["auth"] = True; ss["office"] = office; st.query_params["office"] = office; st.rerun()
 
 
 if not ss.get("auth"):
-    st.title("🚚 " + cfg("COMPANY_NAME"))
+    _login_header(cfg("COMPANY_NAME"), "🚚")
     _of = split_list("OFFICES") or [""]
     _q = st.query_params.get("office")
     _id = st.radio("👤 લોગીન ID", _of, index=_of.index(_q) if _q in _of else 0, horizontal=True, key="login_id") if len(_of) > 1 else _of[0]
