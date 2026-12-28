@@ -490,6 +490,29 @@ def login_ok(office):
     ss["auth"] = True; ss["office"] = office; st.query_params["office"] = office; st.rerun()
 
 
+# ==================== SOFTWARE_ACCESS (Secrets): "on" / "off" - આખું software ચાલુ / બંધ ====================
+def _live_secrets():
+    """Secrets બદલાય તો reboot વગર તરત ખબર પડે (store.S શરૂઆતમાં એક જ વાર વંચાય છે)."""
+    try:
+        return dict(st.secrets)
+    except Exception:
+        return {}
+
+
+def access_on():
+    v = next((v for k, v in _live_secrets().items() if str(k).strip().upper() == "SOFTWARE_ACCESS"), "on")
+    return str(v).strip().lower() not in ("off", "false", "no", "0", "band", "stop", "disabled")
+
+
+if not access_on():
+    ss["auth"] = False
+    _login_header(cfg("COMPANY_NAME"), "🚚")
+    st.error("🔒 સોફ્ટવેરનો access હાલ બંધ છે.")
+    st.info(str(_live_secrets().get("ACCESS_MESSAGE") or "ફરી ચાલુ કરાવવા SSG Softech Solution નો સંપર્ક કરો: 9993199719"))
+    st.caption("તમારો બધો ડેટા સુરક્ષિત છે.")
+    st.stop()
+
+
 if not ss.get("auth"):
     _login_header(cfg("COMPANY_NAME"), "🚚")
     _of = split_list("OFFICES") or [""]
