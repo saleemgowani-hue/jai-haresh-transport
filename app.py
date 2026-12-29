@@ -1897,6 +1897,7 @@ def menu_cb():
 st.markdown(f"<h2 style='color:#9E175C;margin:0;padding:0'>🚚 {cfg('COMPANY_NAME')}</h2>", unsafe_allow_html=True)
 if sub_offices():
     st.caption(f"👤 {my_office() or main_office()}")
+st.title("🎤 बोलकर या फॉर्म भरकर LR बनाएं")
 page = st.radio("મેનુ", list(PAGES), key="page", on_change=menu_cb, horizontal=True, label_visibility="collapsed", format_func=lambda k: PAGES[k][0])
 try:
     PAGES[page][1]()
