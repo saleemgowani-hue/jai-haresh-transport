@@ -111,6 +111,26 @@ def put(key, v, new=False):
     put_many([(key, v)], new)
 
 
+def raw(key):
+    """આખી row જેવી છે તેવી (data, updated) - 'પાછું લાવો' માટે. ન હોય તો None."""
+    if _sb():
+        j = _req("GET", {"select": "data,updated", "lr_no": f"eq.{key}"}).json()
+        return (j[0]["data"], j[0].get("updated")) if j else None
+    c = _db(); r = c.execute("select data, updated from store where lr_no=?", (key,)).fetchone(); c.close()
+    return tuple(r) if r else None
+
+
+def put_raw(key, row):
+    if _sb():
+        _req("POST", {"on_conflict": "lr_no"}, headers={"Prefer": "resolution=merge-duplicates"}, data=json.dumps([{"lr_no": key, "data": row[0], "updated": row[1]}]))
+    else:
+        c = _db()
+        with c:
+            c.execute("insert or replace into store values(?,?,?)", (key, *row))
+        c.close()
+    _all.clear(); kv.clear()
+
+
 def delete(key):
     if _sb():
         _req("DELETE", {"lr_no": f"eq.{key}"})

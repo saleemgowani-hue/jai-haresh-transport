@@ -1006,11 +1006,10 @@ def page_saved():
     st.write(f"**{D(len(sh))} રસીદ**")
     df = lr_table(sh)
     st.caption("👇 યાદીમાં કોઈ પણ રસીદની લાઈન પર ક્લિક કરો, નીચે તેના ખોલો / સુધારો, PDF, પ્રિન્ટ બટન આવશે.")
-    try:
-        ev = st.dataframe(df, hide_index=True, width='stretch', on_select="rerun", selection_mode="single-row", key="sv_table")
-        sel = list(ev.selection.rows) if ev is not None else []
-    except TypeError:
-        st.dataframe(df, hide_index=True, width='stretch'); sel = []
+    sel = act_table(df, map(A_lr, sh), "sv", pick=True)
+    if sel and sel != ss.get("_sv_l"):
+        ss["sv_jump"] = ""      # નવી લાઈન પર ક્લિક = ઉપર લખેલો જૂનો નંબર કાઢો
+    ss["_sv_l"] = sel
     if not sh:
         return
     jn = st.text_input("અથવા રસીદ નંબર લખો", key="sv_jump").strip().upper()
@@ -1089,15 +1088,6 @@ def m_save(m, then=None):
         flash("memo", "error", f"મેમો નં. {m['no']} પહેલેથી છે - સેવ થયો નથી. બીજો નંબર નાખો.")
     except Exception as e:
         flash("memo", "error", f"મેમો સેવ થયો નથી: {e}")
-
-
-def m_delete(no):
-    try:
-        ups = [(f"L:{r['lr_no']}", {**r, "memo_no": "", "memo_date": "", "truck": "", "driver": "", "driver_mob": ""}) for r in all_lrs(True) if r.get("memo_no") == no]
-        store.put_many(ups); store.delete("M:" + no)
-        m_load(); ss["m_goto"] = "__new__"; flash("memo", "success", f"મેમો {no} કાઢી નાખ્યો. તેની {len(ups)} રસીદ ફરી ટ્રકમાં બાકી છે.")
-    except Exception as e:
-        flash("memo", "error", f"મેમો નીકળ્યો નથી: {e}")
 
 
 def memo_text(m, rows):
@@ -1291,9 +1281,7 @@ def page_memo():
         a, b = st.columns(2)
         if rows:
             a.download_button("📄 આ મેમોની બધી રસીદ એક PDF માં", lr_pdf(rows), file_name=f"LR_Memo_{ed(m['no'])}.pdf", mime="application/pdf", width='stretch')
-        with b.popover("🗑️ મેમો કાઢી નાખો", width='stretch'):
-            st.write("મેમો નીકળી જશે, રસીદો રહેશે અને ફરી 'ટ્રકમાં બાકી' થશે.")
-            st.button("હા, કાઢી નાખો", on_click=m_delete, args=(ss["m_edit"],))
+        b.button("🗑️ મેમો કાઢો", width='stretch', on_click=del_cb, args=("memo", ss["m_edit"]), help="રસીદો રહેશે અને ફરી 'ટ્રકમાં બાકી' થશે.")
     # ---- કઈ રસીદ કઈ ટ્રકમાં ----
     if cen:
         g = {}
@@ -1302,8 +1290,9 @@ def page_memo():
                 g.setdefault((load_date(r), r["memo_no"], r.get("truck")), []).append(r)
         if g:
             st.markdown(f"#### 🚛 {'બધાં સેન્ટર' if cen == '*' else cen}: કઈ રસીદ કઈ ટ્રકમાં ચડી")
-            st.dataframe(pd.DataFrame([{"ટ્રક નં.": truck_fmt(k[2]), "તારીખ": fmt_d(k[0]), "મેમો": k[1], "રસીદ": len(v), "નંગ": f"{sum(map(nangs, v)):g}", "રસીદ નંબર": ", ".join(r["lr_no"] for r in v)}
-                                       for k, v in sorted(g.items(), key=lambda x: (x[0][0], len(x[0][1]), x[0][1]), reverse=True)[:30]]), hide_index=True, width='stretch')
+            gs = sorted(g.items(), key=lambda x: (x[0][0], len(x[0][1]), x[0][1]), reverse=True)[:30]
+            act_table(pd.DataFrame([{"ટ્રક નં.": truck_fmt(k[2]), "તારીખ": fmt_d(k[0]), "મેમો": k[1], "રસીદ": len(v), "નંગ": f"{sum(map(nangs, v)):g}", "રસીદ નંબર": ", ".join(r["lr_no"] for r in v)}
+                                       for k, v in gs]), [{"e": (open_memo, (k[1],)), "d": ("memo", k[1])} for k, _ in gs], "mg")
     preview(pdf, "👁️ મેમોનો પ્રિવ્યૂ", expanded=bool(ss.get("m_edit")))
 
 
@@ -1349,9 +1338,8 @@ def page_truck():
     drv = driver_of(sel)
     if drv:
         st.write("ડ્રાઈવર: **" + drv + "**")
-    st.dataframe(pd.DataFrame([{"રસીદ નં.": r["lr_no"], "લોડ તારીખ": fmt_d(r["ld"]), "મેમો": r.get("memo_no") or "", "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ગામ": r.get("to"),
-                                "માલ": goods(r), "નંગ": f"{nangs(r):g}", "વજન": f"{kgs(r):g}" if kgs(r) else "", "વસુલી": pdfs.due_text(r)} for r in sel]),
-                 hide_index=True, width='stretch')
+    act_table(pd.DataFrame([{"રસીદ નં.": r["lr_no"], "લોડ તારીખ": fmt_d(r["ld"]), "મેમો": r.get("memo_no") or "", "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ગામ": r.get("to"),
+                                "માલ": goods(r), "નંગ": f"{nangs(r):g}", "વજન": f"{kgs(r):g}" if kgs(r) else "", "વસુલી": pdfs.due_text(r)} for r in sel]), map(A_lr, sel), "tr")
     d1, d2 = min(r["ld"] for r in sel), max(r["ld"] for r in sel); per = fmt_d(d1) if d1 == d2 else f"{fmt_d(d1)} થી {fmt_d(d2)}"
     pdf = pdfs.make_truck(t, sorted(sel, key=lambda r: (r.get("to") or "", r["ld"], r["lr_no"])), per, cfg, drv)
     x = excel.book(cfg, [("ટ્રક રિપોર્ટ", f"ટ્રક નં. {truck_fmt(t)} - લોડ થયેલ માલ ({per})" + (f"   ડ્રાઈવર: {drv}" if drv else ""),
@@ -1553,11 +1541,10 @@ def page_bills():
     _bdf = pd.DataFrame([{"બિલ નં.": b["inv_no"], "તારીખ": fmt_d(b["inv_date"]), "પાર્ટી": b["buyer"], "GSTIN": b.get("buyer_gstin"), "રસીદ": ", ".join(b.get("lrs") or []), "રકમ": inr(t[2]), "RCM ટેક્ષ": inr(t[3]) if t[3] else ""}
                                for b, t in zip(sh, tot)])
     st.caption("👇 યાદીમાં કોઈ પણ બિલની લાઈન પર ક્લિક કરો, નીચે તેના ખોલો / સુધારો, PDF, પ્રિન્ટ બટન આવશે.")
-    try:
-        ev = st.dataframe(_bdf, hide_index=True, width='stretch', on_select="rerun", selection_mode="single-row", key="sb_table")
-        sel = list(ev.selection.rows) if ev is not None else []
-    except TypeError:
-        st.dataframe(_bdf, hide_index=True, width='stretch'); sel = []
+    sel = act_table(_bdf, [{"e": (open_bill_edit, (b,)), "d": ("bill", b["inv_no"])} for b in sh], "sb", pick=True)
+    if sel and sel != ss.get("_sb_l"):
+        ss["sb_jump"] = ""
+    ss["_sb_l"] = sel
     jn = st.text_input("અથવા બિલ નંબર લખો", key="sb_jump").strip().upper()
     if jn:
         hit = [i for i, x in enumerate(sh) if str(x.get("inv_no", "")).strip().upper() == jn]
@@ -1599,15 +1586,11 @@ def pt_save():
     store.kv_set("parties", p); ss["pt_pick"] = pkey(nm); flash("pt", "success", f"'{nm}' સેવ થઈ. હવે રસીદ અને બિલમાં વિગત આપોઆપ આવશે.")
 
 
-def pt_del():
-    p = dict(parties()); p.pop(ss["pt_pick"], None); store.kv_set("parties", p); ss["pt_pick"] = "__new__"; pt_load(); flash("pt", "success", "પાર્ટી કાઢી નાખી.")
-
-
 def page_party():
     st.caption("નામ, મોબાઈલ, GSTIN, સરનામું એક વાર નાખો. રસીદ કે બિલ સેવ કરતાં પણ પાર્ટી આપોઆપ ઉમેરાય છે.")
     p = parties(); q = st.text_input("🔎 પાર્ટી શોધો", key="ptq"); keys = sorted(k for k in p if match(q, p[k].get("name", "") + " " + p[k].get("gstin", "") + " " + p[k].get("mob", "")))
     if keys:
-        st.dataframe(pd.DataFrame([{"પાર્ટી": p[k].get("name"), "મોબાઈલ": p[k].get("mob") or "", "GSTIN": p[k].get("gstin") or "", "સરનામું": p[k].get("addr") or "", "બિલ GST": TAX.get(p[k].get("tax"), "")} for k in keys]), hide_index=True, width='stretch')
+        act_table(pd.DataFrame([{"પાર્ટી": p[k].get("name"), "મોબાઈલ": p[k].get("mob") or "", "GSTIN": p[k].get("gstin") or "", "સરનામું": p[k].get("addr") or "", "બિલ GST": TAX.get(p[k].get("tax"), "")} for k in keys]), [{"e": (pt_edit, (k,)), "d": ("party", k)} for k in keys], "pt")
     opts = ["__new__"] + sorted(p)
     if ss.get("pt_pick") not in opts:
         ss["pt_pick"] = "__new__"
@@ -1620,7 +1603,7 @@ def page_party():
         st.text_area("સરનામું", key="pt_addr", height=70)
         st.form_submit_button("💾 પાર્ટી સેવ કરો", type="primary", width='stretch', on_click=pt_save)
     if ss["pt_pick"] != "__new__":
-        st.button("🗑️ આ પાર્ટી કાઢો", on_click=pt_del)
+        st.button("🗑️ આ પાર્ટી કાઢો", on_click=del_cb, args=("party", ss["pt_pick"]))
     show("pt")
 
 
@@ -1629,26 +1612,27 @@ def rg_add():
     no = nokey(ss["rg_no"]); man = list(store.kv("register") or [])
     if not no or not (ss["rg_cnor"].strip() or ss["rg_cnee"].strip()):
         flash("rg", "error", "રસીદ નં. અને મોકલનાર કે લેનારનું નામ જરૂરી છે."); return
-    if any(r["lr_no"] == no for r in all_lrs()) or any(r["lr_no"] == no for r in man):
+    old = next((r for r in man if r["lr_no"] == ss.get("rg_edit")), None) if ss.get("rg_edit") else None
+    if any(r["lr_no"] == no for r in all_lrs()) or any(r["lr_no"] == no and r is not old for r in man):
         flash("rg", "error", f"રસીદ {no} રજીસ્ટરમાં પહેલેથી છે."); return
     g = guj.to_guj if ss.get("auto_gu", True) else str
-    man.append({"date": str(ss["rg_date"]), "lr_no": no, "consignor": g(ss["rg_cnor"].strip()), "consignee": g(ss["rg_cnee"].strip()), "frm": g(ss["rg_frm"].strip()), "to": g(ss["rg_to"].strip()), "truck": tnorm(ss["rg_truck"]), "office": my_office() or main_office()})
-    store.kv_set("register", man); flash("rg", "success", f"રસીદ {no} રજીસ્ટરમાં ઉમેરાઈ.")
+    new = {"date": str(ss["rg_date"]), "lr_no": no, "consignor": g(ss["rg_cnor"].strip()), "consignee": g(ss["rg_cnee"].strip()), "frm": g(ss["rg_frm"].strip()), "to": g(ss["rg_to"].strip()), "truck": tnorm(ss["rg_truck"]), "office": my_office() or main_office()}
+    if old:
+        man[man.index(old)] = {**new, "office": old.get("office")}
+    else:
+        man.append(new)
+    store.kv_set("register", man); flash("rg", "success", f"રસીદ {no} " + ("સુધરી ગઈ." if old else "રજીસ્ટરમાં ઉમેરાઈ.")); ss["rg_edit"] = None
     for k in ("no", "cnor", "cnee", "frm", "to", "truck"):
         ss["rg_" + k] = ""
 
 
-def rg_del(no):
-    store.kv_set("register", [r for r in store.kv("register") or [] if r["lr_no"] != no]); flash("rg", "success", f"રસીદ {no} રજીસ્ટરમાંથી કાઢી.")
-
-
 def page_register():
     st.caption("સોફ્ટવેરમાં બનેલી રસીદ અહીં આપોઆપ આવે છે. હાથે લખેલી રસીદ નીચેના ફોર્મથી ઉમેરો.")
-    with st.expander("➕ હાથે બનેલી રસીદ ઉમેરો"), st.form("rg"):
+    with st.expander("✏️ રસીદ સુધારો" if ss.get("rg_edit") else "➕ હાથે બનેલી રસીદ ઉમેરો", expanded=bool(ss.get("rg_edit"))), st.form("rg"):
         a, b = st.columns(2)
-        a.date_input("તારીખ", key="rg_date", value=today(), format="DD-MM-YYYY"); b.text_input("રસીદ નં.", key="rg_no")
+        ss.setdefault("rg_date", today()); a.date_input("તારીખ", key="rg_date", format="DD-MM-YYYY"); b.text_input("રસીદ નં.", key="rg_no")
         a.text_input("મોકલનાર", key="rg_cnor"); b.text_input("લેનાર", key="rg_cnee"); a.text_input("ક્યાંથી", key="rg_frm"); b.text_input("ગામ", key="rg_to"); a.text_input("ટ્રક નં.", key="rg_truck")
-        st.form_submit_button("રજીસ્ટરમાં ઉમેરો", type="primary", width='stretch', on_click=rg_add)
+        st.form_submit_button("💾 સુધારો સેવ કરો" if ss.get("rg_edit") else "રજીસ્ટરમાં ઉમેરો", type="primary", width='stretch', on_click=rg_add)
     show("rg")
     have = {x["lr_no"] for x in all_lrs()}
     man = [r for r in store.kv("register") or [] if r["lr_no"] not in have and (not my_office() or r.get("office") == my_office())]
@@ -1656,14 +1640,11 @@ def page_register():
     d1, d2 = period_pick("rg", [r.get("date") for r in rows])
     rows = sorted([r for r in rows if d1 <= str(r.get("date")) <= d2], key=lambda r: (r.get("date", ""), r["lr_no"]))
     st.write(f"**{D(len(rows))} રસીદ**")
-    st.dataframe(pd.DataFrame([{"ક્રમ": i + 1, "તારીખ": fmt_d(r["date"]), "સમય": pdfs.tm(r.get("time")), "રસીદ નં.": r["lr_no"], "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ક્યાંથી": r.get("frm"), "ગામ": r.get("to"), "ટ્રક નં.": truck_fmt(r.get("truck")),
-                                "": "હાથે" if r.get("_m") else ""} for i, r in enumerate(rows)]), hide_index=True, width='stretch')
+    act_table(pd.DataFrame([{"ક્રમ": i + 1, "તારીખ": fmt_d(r["date"]), "સમય": pdfs.tm(r.get("time")), "રસીદ નં.": r["lr_no"], "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ક્યાંથી": r.get("frm"), "ગામ": r.get("to"), "ટ્રક નં.": truck_fmt(r.get("truck")),
+                                "": "હાથે" if r.get("_m") else ""} for i, r in enumerate(rows)]), [{"e": (rg_open, (r,)), "d": ("reg", r["lr_no"])} if r.get("_m") else A_lr(r) for r in rows], "rg")
     st.download_button("📥 Excel રજીસ્ટર ડાઉનલોડ", excel.book(cfg, [("રજીસ્ટર", f"રસીદ રજીસ્ટર ({fmt_d(d1)} થી {fmt_d(d2)})", [("ક્રમ", 7, "c"), ("તારીખ", 13, "d"), ("સમય", 11, "c"), ("રસીદ નં.", 12, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 32, "l"), ("લેનાર", 32, "l"),
                        ("ક્યાંથી", 16, "l"), ("ગામ", 16, "l"), ("ટ્રક નં.", 17, "c")], [[i + 1, day(r["date"]) or r["date"], pdfs.tm(r.get("time")), r["lr_no"], r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck"))] for i, r in enumerate(rows)], False)]),
                        file_name=f"LR_Register_{fmt_d(d1)}_to_{fmt_d(d2)}.xlsx", mime=XLSX, type="primary", width='stretch')
-    if man:
-        with st.expander("🗑️ હાથે ઉમેરેલી ખોટી એન્ટ્રી કાઢો"):
-            r = st.selectbox("કઈ એન્ટ્રી?", man, format_func=lambda r: f"{r['lr_no']} | {r['consignor']} → {r['consignee']}", key="rg_dp"); st.button("કાઢી નાખો", on_click=rg_del, args=(r["lr_no"],))
 
 
 # ==================== ૯. રિપોર્ટ ====================
@@ -1705,7 +1686,10 @@ def page_report():
     line = lambda rs: dict(zip(H, [(f"{v:g}" if i < 2 else inr(v)) for i, v in enumerate(tot(rs))]))
     for tab, data in zip(st.tabs(["📅 દિવસ પ્રમાણે", "🗓️ મહિના પ્રમાણે", "📍 ગામ પ્રમાણે", "🏢 ઓફીસ પ્રમાણે", "📄 રસીદ યાદી"]),
                          ([{"તારીખ": fmt_d(k), "વાર": DN[k.weekday()], **line(v)} for k, v in days], [{"મહિનો": mname(k), **line(v)} for k, v in mons], [{"ગામ": k, **line(v)} for k, v in vil], [{"બુકીંગ ઓફીસ": k, **line(v)} for k, v in ofg], None)):
-        tab.dataframe(pd.DataFrame(data) if data is not None else lr_table(rows), hide_index=True, width='stretch')
+        if data is not None:
+            tab.dataframe(pd.DataFrame(data), hide_index=True, width='stretch')
+        else:
+            act_table(lr_table(rows), map(A_lr, rows), "rp", tab)
     per = f"({fmt_d(d1)} થી {fmt_d(d2)})"; hc = [("રસીદ", 9, "n"), ("નંગ", 9, "n"), ("ટોટલ રૂા.", 15, "m"), ("એડવાન્સ રૂા.", 15, "m"), ("PAID મળેલ રૂા.", 15, "m"), ("બાકી રૂા.", 15, "m"), ("વસુલી રૂા.", 15, "m")]
     x = excel.book(cfg, [("દિવસ પ્રમાણે", "દિવસ પ્રમાણે રિપોર્ટ " + per, [("તારીખ", 13, "d"), ("વાર", 13, "l")] + hc, [[k, DN[k.weekday()]] + tot(v) for k, v in days], True),
                          ("મહિના પ્રમાણે", "મહિના પ્રમાણે રિપોર્ટ " + per, [("મહિનો", 20, "l")] + hc, [[mname(k)] + tot(v) for k, v in mons], True),
@@ -1871,6 +1855,186 @@ def page_backup():
                 st.error(f"રિસ્ટોર થયો નહીં: {e}")
 
 
+# ==================== તરત કાઢો + પાછું લાવો + દરેક લાઈનમાં સુધારો / કાઢો ====================
+HAS_BTN = hasattr(st.column_config, "ButtonColumn")
+CLICK = "👉 દરેક લાઈનના છેડે ✏️ સુધારો અને 🗑️ કાઢો છે (મોબાઈલમાં યાદી બાજુમાં ખસેડો)." if HAS_BTN else "👆 લાઈન પર ક્લિક કરો, નીચે સુધારો અને કાઢો આવશે."
+
+
+def _d_keep(ops, key):
+    x = store.raw(key)
+    if x is None:
+        raise ValueError("આ એન્ટ્રી હવે યાદીમાં નથી")
+    ops.append((key, x)); return json.loads(x[0])
+
+
+def _d_edit(ops, key, **ch):
+    d = _d_keep(ops, key); d.update(ch); store.put(key, d)
+
+
+def _d_doc(ops, kind, no):
+    """આખો મેમો (M) / બિલ (B) કાઢો; તેની રસીદ રહે છે."""
+    f = {"M": ("memo_no", "memo_date", "truck", "driver", "driver_mob"), "B": ("bill_no",)}[kind]; n = 0
+    for x in all_lrs(True):
+        if x.get(f[0]) == no:
+            _d_edit(ops, "L:" + x["lr_no"], **dict.fromkeys(f, "")); n += 1
+    _d_keep(ops, f"{kind}:{no}"); store.delete(f"{kind}:{no}")
+    return n
+
+
+def _d_lr(ops, no):
+    x = next((x for x in lrs(True) if x["lr_no"] == no), None)
+    if not x:
+        raise ValueError("આ રસીદ હવે યાદીમાં નથી")
+    ms = [m for m in store.all_rows("M:", True) if no in (m.get("lrs") or [])]; bs = [b for b in all_bills(True) if no in (b.get("lrs") or [])]
+    if my_office() and (ms or any(b.get("office") != my_office() for b in bs)):
+        raise ValueError(f"આ રસીદ {main_office()}ના મેમો / બિલમાં છે, એટલે ત્યાંથી જ નીકળશે")
+    _d_keep(ops, "L:" + no); more = ""; by = {r["lr_no"]: r for r in all_lrs()}
+    for m in ms:
+        left = [n for n in m["lrs"] if n != no]
+        if left:
+            _d_edit(ops, "M:" + m["no"], lrs=left); more += f" મેમો {m['no']} માંથી પણ નીકળી."
+        else:
+            _d_doc(ops, "M", m["no"]); more += f" તેનો મેમો {m['no']} પણ નીકળ્યો."
+        if ss.get("m_edit") == m["no"]:
+            m_load(); ss["m_goto"] = "__new__"
+    for b in bs:
+        left = [n for n in b["lrs"] if n != no]
+        if left:
+            was, now = ([by[n] for n in q if n in by] for q in (b["lrs"], left)); ch = {"lrs": left, "lines": [y for y in b.get("lines") or [] if y.get("lr_no") != no]}
+            for k, f in (("vehicle", lambda q: ", ".join(uniq(truck_fmt(r.get("truck")) for r in q))), ("dest", lambda q: ", ".join(uniq(r.get("to") for r in q)))):
+                if str(b.get(k) or "") == f(was):      # હાથે બદલેલું ન અડો
+                    ch[k] = f(now)
+            _d_edit(ops, "B:" + b["inv_no"], **ch); more += f" બિલ {b['inv_no']} હવે બાકીની રસીદનું છે."
+        else:
+            _d_doc(ops, "B", b["inv_no"]); more += f" તેનું બિલ {b['inv_no']} પણ નીકળ્યું."
+        if ss.get("b_edit") == b["inv_no"]:
+            b_load()
+    store.delete("L:" + no)
+    if ss.get("edit_lr") == no:
+        new_lr_cb()
+    return f"રસીદ {no} નીકળી ગઈ." + more
+
+
+def _d_undo(ops):
+    for o in reversed(ops):
+        o() if callable(o) else store.put_raw(*o)
+
+
+def del_cb(kind, no):
+    """એક ક્લિક = તરત કાઢો. એ જ પેજ પર 'પાછું લાવો' મળે છે."""
+    ops = []
+    try:
+        if kind == "lr":
+            msg = _d_lr(ops, no)
+        elif kind == "bill":
+            if no not in [b["inv_no"] for b in bills(True)]:
+                raise ValueError("આ બિલ હવે યાદીમાં નથી")
+            _d_doc(ops, "B", no); msg = f"બિલ {no} નીકળી ગયું. તેની રસીદ સેવ છે."
+            if ss.get("b_edit") == no:
+                b_load()
+        elif kind == "memo":
+            if my_office():
+                raise ValueError("મેમો ફક્ત મુખ્ય ઓફીસ કાઢી શકે")
+            n = _d_doc(ops, "M", no); msg = f"મેમો {no} નીકળી ગયો. તેની {n} રસીદ ફરી ટ્રકમાં બાકી છે."
+            m_load(); ss["m_goto"] = "__new__"
+        elif kind == "party":
+            store.kv.clear(); p = dict(parties()); rec = p.pop(no); store.kv_set("parties", p); msg = f"પાર્ટી '{rec.get('name')}' નીકળી ગઈ."
+            def back():
+                store.kv.clear(); store.kv_set("parties", {no: rec, **parties()})
+            ops.append(back)
+            if ss.get("pt_pick") == no:
+                ss["pt_pick"] = "__new__"; pt_load()
+        else:
+            store.kv.clear(); m = list(store.kv("register") or []); i = next((i for i, x in enumerate(m) if x["lr_no"] == no and (not my_office() or x.get("office") == my_office())), -1)
+            if i < 0:
+                raise ValueError("આ એન્ટ્રી હવે રજીસ્ટરમાં નથી")
+            rec = m.pop(i); store.kv_set("register", m); ss["rg_edit"] = None; msg = f"રસીદ {no} રજીસ્ટરમાંથી નીકળી."
+            def back():
+                store.kv.clear(); q = list(store.kv("register") or []); q.insert(i, rec); store.kv_set("register", q)
+            ops.append(back)
+    except Exception as e:
+        try:
+            _d_undo(ops)
+        except Exception:
+            pass
+        flash("del", "error", f"નીકળ્યું નથી: {e}."); return
+    ss["undo"] = {"ops": ops, "msg": msg, "page": ss.get("page"), "lr": no if kind == "lr" else ""}; ss["_tg"] = ss.get("_tg", 0) + 1; ss["sv_jump"] = ss["sb_jump"] = ""
+
+
+def undo_cb():
+    u = ss.pop("undo", None)
+    if not u:
+        return
+    try:
+        if u["lr"] and store.raw("L:" + u["lr"]):
+            raise ValueError(f"રસીદ નં. {u['lr']} ફરી બની ગઈ છે")
+        _d_undo(u["ops"]); flash("del", "success", "પાછું આવી ગયું.")
+    except Exception as e:
+        ss["undo"] = u; flash("del", "error", f"પાછું આવ્યું નથી: {e}.")
+    ss["_tg"] = ss.get("_tg", 0) + 1
+
+
+def del_msg():
+    show("del"); u = ss.get("undo")
+    if u and u["page"] != ss.get("page"):
+        ss.pop("undo"); u = None
+    if u:
+        a, b = st.columns([3, 1]); a.success("🗑️ " + u["msg"]); b.button("↩️ પાછું લાવો", key="undo_btn", width='stretch', on_click=undo_cb)
+
+
+def _t_cb(ck, acts, w):
+    c = ss.get(ck); x = acts[c["row"]].get(w) if c and c["row"] < len(acts) else None
+    if x:
+        x[0](*x[1]) if w == "e" else del_cb(*x)
+
+
+def act_table(df, acts, key, box=None, pick=False):
+    """યાદી + દરેક લાઈનના છેડે સુધારો / કાઢો. acts[i] = {"e": (function, args), "d": (kind, no)}. pick=True: ક્લિક કરેલી લાઈન પરત આપે."""
+    box = box or st; acts = [a or {} for a in acts]; key = f"{key}_{hashlib.md5(df.to_csv(index=False).encode()).hexdigest()[:12]}_{ss.get('_tg', 0)}"; cc = {}
+    if HAS_BTN:
+        df = df.copy()
+        for w, h, lab in (("e", "સુધારો", "✏️ સુધારો"), ("d", "કાઢો", "🗑️ કાઢો")):
+            if any(a.get(w) for a in acts):
+                df[h] = [lab if a.get(w) else None for a in acts]
+                cc[h] = st.column_config.ButtonColumn(h, width=100, type="secondary", key=f"{w}_{key}", on_click=_t_cb, args=(f"{w}_{key}", acts, w))
+        if not pick:
+            box.dataframe(df, hide_index=True, width='stretch', column_config=cc, key=key); box.caption(CLICK); return []
+    try:
+        ev = box.dataframe(df, hide_index=True, width='stretch', on_select="rerun", selection_mode="single-row", key=key, column_config=cc); sel = list(ev.selection.rows) if ev is not None else []
+    except TypeError:
+        box.dataframe(df, hide_index=True, width='stretch'); sel = []
+    box.caption(CLICK)
+    if not HAS_BTN and sel and sel[0] < len(acts):
+        a, b = box.columns(2); x = acts[sel[0]]
+        if x.get("e"):
+            a.button("✏️ સુધારો", key="re_" + key, on_click=x["e"][0], args=x["e"][1])
+        if x.get("d"):
+            b.button("🗑️ કાઢો", key="rd_" + key, on_click=del_cb, args=x["d"])
+    return sel
+
+
+def A_lr(r):
+    return {"e": (edit_cb, (r,)), "d": ("lr", r["lr_no"])}
+
+
+def open_bill_edit(b):
+    b_load(b); ss["page"] = "bill"
+
+
+def open_memo(no):
+    ss["page"] = "memo"; m_load(no); ss["m_goto"] = no
+
+
+def pt_edit(k):
+    ss["pt_pick"] = k; pt_load(); flash("del", "info", f"✏️ '{ss['pt_name']}' નીચે ફોર્મમાં ખુલી છે. સુધારીને સેવ કરો.")
+
+
+def rg_open(r):
+    ss["rg_edit"] = r["lr_no"]; ss["rg_date"] = day(r.get("date")) or today()
+    for k, f in (("no", "lr_no"), ("cnor", "consignor"), ("cnee", "consignee"), ("frm", "frm"), ("to", "to"), ("truck", "truck")):
+        ss["rg_" + k] = str(r.get(f) or "")
+
+
 PAGES = {"new": ("📝 નવી રસીદ", page_new), "saved": ("📂 સેવ રસીદ", page_saved), "memo": ("🚛 મેમો", page_memo), "truck": ("🔎 ટ્રક રિપોર્ટ", page_truck), "bill": ("🧾 બિલ", page_bill), "bills": ("🗂️ સેવ બિલ", page_bills),
          "party": ("🏢 પાર્ટી", page_party), "register": ("📒 રજીસ્ટર", page_register), "report": ("📊 રિપોર્ટ", page_report), "company": ("⚙️ કંપની વિગત", page_company), "backup": ("💾 બેકઅપ", page_backup), "password": ("🔐 પાસવર્ડ", page_password)}
 if not BILL_ON:
@@ -1899,6 +2063,11 @@ if sub_offices():
     st.caption(f"👤 {my_office() or main_office()}")
 st.title("🎤 बोलकर या फॉर्म भरकर LR बनाएं")
 page = st.radio("મેનુ", list(PAGES), key="page", on_change=menu_cb, horizontal=True, label_visibility="collapsed", format_func=lambda k: PAGES[k][0])
+if page not in ("new", "bill", "company", "backup", "password", "memo"):      # યાદીવાળા પેજ પહોળા
+    st.markdown("<style>[data-testid='stMainBlockContainer'], .block-container {max-width: 1500px !important;}</style>", unsafe_allow_html=True)
+if page != "register":
+    ss["rg_edit"] = None
+del_msg()
 try:
     PAGES[page][1]()
 except Exception as e:
