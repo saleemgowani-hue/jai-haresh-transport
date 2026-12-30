@@ -12,7 +12,7 @@ def _fresh_modules():
     """GitHub થી update આવે ત્યારે ચાલુ server જૂની pdfs.py વગેરે પકડી ન રાખે: file બદલાઈ હોય તો બધી ફરી load કરો."""
     import importlib, sys, threading
     lock = sys.__dict__.setdefault("_jh_lock", threading.RLock())
-    names = ("company", "guj", "store", "pdfs", "excel", "ai")      # ક્રમ મહત્વનો: પહેલાં આધાર, પછી વાપરનાર
+    names = ("company", "guj", "store", "pdfs", "excel", "rep", "ai")      # ક્રમ મહત્વનો: પહેલાં આધાર, પછી વાપરનાર
     here = os.path.dirname(os.path.abspath(__file__))
     with lock:
         now = tuple((f.st_mtime_ns, f.st_size) for f in (os.stat(os.path.join(here, n + ".py")) for n in names))
@@ -27,7 +27,7 @@ def _fresh_modules():
 
 
 _fresh_modules()
-import ai, excel, guj, pdfs, store
+import ai, excel, guj, pdfs, rep, store
 from company import DEFAULTS
 from guj import gd, ed, inr
 from pdfs import num, fmt_d, truck_fmt, recover, goods, nangs, kgs
@@ -1642,9 +1642,9 @@ def page_register():
     st.write(f"**{D(len(rows))} રસીદ**")
     act_table(pd.DataFrame([{"ક્રમ": i + 1, "તારીખ": fmt_d(r["date"]), "સમય": pdfs.tm(r.get("time")), "રસીદ નં.": r["lr_no"], "બુકીંગ": r.get("office") or "", "મોકલનાર": r.get("consignor"), "લેનાર": r.get("consignee"), "ક્યાંથી": r.get("frm"), "ગામ": r.get("to"), "ટ્રક નં.": truck_fmt(r.get("truck")),
                                 "": "હાથે" if r.get("_m") else ""} for i, r in enumerate(rows)]), [{"e": (rg_open, (r,)), "d": ("reg", r["lr_no"])} if r.get("_m") else A_lr(r) for r in rows], "rg")
-    st.download_button("📥 Excel રજીસ્ટર ડાઉનલોડ", excel.book(cfg, [("રજીસ્ટર", f"રસીદ રજીસ્ટર ({fmt_d(d1)} થી {fmt_d(d2)})", [("ક્રમ", 7, "c"), ("તારીખ", 13, "d"), ("સમય", 11, "c"), ("રસીદ નં.", 12, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 32, "l"), ("લેનાર", 32, "l"),
-                       ("ક્યાંથી", 16, "l"), ("ગામ", 16, "l"), ("ટ્રક નં.", 17, "c")], [[i + 1, day(r["date"]) or r["date"], pdfs.tm(r.get("time")), r["lr_no"], r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck"))] for i, r in enumerate(rows)], False)]),
-                       file_name=f"LR_Register_{fmt_d(d1)}_to_{fmt_d(d2)}.xlsx", mime=XLSX, type="primary", width='stretch')
+    sh = [("રજીસ્ટર", f"રસીદ રજીસ્ટર ({fmt_d(d1)} થી {fmt_d(d2)})", [("ક્રમ", 7, "c"), ("તારીખ", 13, "d"), ("સમય", 11, "c"), ("રસીદ નં.", 12, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 32, "l"), ("લેનાર", 32, "l"),
+                       ("ક્યાંથી", 16, "l"), ("ગામ", 16, "l"), ("ટ્રક નં.", 17, "c")], [[i + 1, day(r["date"]) or r["date"], pdfs.tm(r.get("time")), r["lr_no"], r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck"))] for i, r in enumerate(rows)], False)]
+    rp_buttons("રસીદ રજીસ્ટર", f"{fmt_d(d1)} થી {fmt_d(d2)}", sh, (), f"LR_Register_{fmt_d(d1)}_to_{fmt_d(d2)}", "rgx")
 
 
 # ==================== ૯. રિપોર્ટ ====================
@@ -1656,18 +1656,141 @@ def mname(d):
     return f"{MN[d.month - 1]} {d.year}"
 
 
-def page_report():
+def rp_buttons(title, sub, sheets, metrics, fn, key):
+    """એક જ માહિતીની PDF અને Excel."""
+    a, b = st.columns(2)
+    a.download_button("📄 PDF ડાઉનલોડ", rep.pdf(cfg, title, sub, sheets, metrics), file_name=fn + ".pdf", mime="application/pdf", type="primary", width='stretch', key=key + "_pdf")
+    b.download_button("📥 Excel ડાઉનલોડ", excel.book(cfg, sheets), file_name=fn + ".xlsx", mime=XLSX, width='stretch', key=key + "_xl")
+
+
+def rp_show(title, sub, sheets, metrics, fn, key):
+    for c, (n, v) in zip(st.columns(len(metrics)), metrics):
+        c.metric(n, v if isinstance(v, str) else "રૂા. " + inr(v))
+    rp_buttons(title, sub, sheets, metrics, fn, key)
+    for i, (nm, _t, cols, rows, tot) in enumerate(sheets):
+        if len(sheets) > 1:
+            st.markdown(f"**{nm}**")
+        if not rows:
+            st.info("આ સમયમાં કોઈ એન્ટ્રી નથી."); continue
+        ks = [k for _h, _w, k in cols]; al = rows + ([rep._rk_total({"heads": [(h, w, {"m": "r"}.get(k, k)) for h, w, k in cols], "rows": rows})] if tot else [])
+        st.dataframe(pd.DataFrame([[rep._rk_txt(v, {"m": "r"}.get(k, k)) for v, k in zip(r, ks)] for r in al], columns=[c[0] for c in cols]), hide_index=True, width='stretch', key=f"{key}_{i}")
+
+
+def rp_period(tag):
     t = today(); fy0 = t.year if t.month >= 4 else t.year - 1
-    mode = st.radio("કયા સમયનો રિપોર્ટ?", ["આ મહિનો", "મહિનો પસંદ કરો", "નાણાકીય વર્ષ", "મારી તારીખ"], horizontal=True, key="rp_m")
+    mode = st.radio("કયા સમયનો રિપોર્ટ?", ["આ મહિનો", "મહિનો પસંદ કરો", "નાણાકીય વર્ષ", "મારી તારીખ"], horizontal=True, key=tag + "m")
     if mode == "આ મહિનો":
         d1, d2 = t.replace(day=1), t
     elif mode == "મહિનો પસંદ કરો":
         ms = [dt.date(t.year - (k > t.month - 1) - (max(0, k - t.month) // 12), (t.month - 1 - k) % 12 + 1, 1) for k in range(24)]
-        d1 = st.selectbox("મહિનો", ms, format_func=mname, key="rp_mm"); d2 = dt.date(d1.year + (d1.month == 12), d1.month % 12 + 1, 1) - dt.timedelta(days=1)
+        d1 = st.selectbox("મહિનો", ms, format_func=mname, key=tag + "mm"); d2 = dt.date(d1.year + (d1.month == 12), d1.month % 12 + 1, 1) - dt.timedelta(days=1)
     elif mode == "નાણાકીય વર્ષ":
-        y = st.selectbox("વર્ષ", [fy0 - k for k in range(5)], format_func=lambda y: f"{y}-{str(y + 1)[2:]}", key="rp_y"); d1, d2 = dt.date(y, 4, 1), min(dt.date(y + 1, 3, 31), t)
+        y = st.selectbox("વર્ષ", [fy0 - k for k in range(5)], format_func=lambda y: f"{y}-{str(y + 1)[2:]}", key=tag + "y"); d1, d2 = dt.date(y, 4, 1), min(dt.date(y + 1, 3, 31), t)
     else:
-        a, b = map(day, period_pick("rp", [], False)); d1, d2 = min(a, b), max(a, b)
+        a, b = map(day, period_pick(tag, [], False)); d1, d2 = min(a, b), max(a, b)
+    return d1, d2
+
+
+def rp_book():
+    """દરેક એન્ટ્રી: (પાર્ટી, તારીખ, રસીદ/બિલ, વિગત, રકમ, મળ્યા). બિલ બન્યું હોય તો બિલવાળી પાર્ટી, નહીં તો TO PAY = લેનાર, બાકી = મોકલનાર."""
+    rows = lrs(); mine = {r["lr_no"]: r for r in rows}; ent, by = [], {}
+    for b in all_bills():
+        ls = [x for x in b.get("lines") or [] if x.get("lr_no") in mine]; amt = round(sum(num(x.get("amount")) for x in ls), 2)
+        by.update({x["lr_no"]: (b["buyer"], num(x.get("amount"))) for x in ls})
+        if ls:
+            ent.append((b["buyer"], day(b.get("inv_date")) or today(), f"બિલ {b['inv_no']}", "રસીદ " + ", ".join(x["lr_no"] for x in ls), amt, 0.0))
+    for r in rows:
+        n, d = r["lr_no"], day(r.get("date")) or today(); who, due = by.get(n, (rp_payer(r), num(r.get("total")) if pdfs.charged(r) or pdfs.received(r) or num(r.get("advance")) else 0.0))
+        if n not in by and due:
+            ent.append((who, d, f"રસીદ {n}", " | ".join(x for x in (f"{r.get('frm') or ''} થી {r.get('to') or ''}", goods(r), truck_fmt(r.get("truck")) if r.get("truck") else "") if x), due, 0.0))
+        got = pdfs.received(r) if r.get("ftype") == "PAID" else num(r.get("advance"))
+        if got:
+            ent.append((who, d, f"રસીદ {n}", "PAID મળેલ" if r.get("ftype") == "PAID" else "એડવાન્સ મળેલ", 0.0, got))
+    return rows, ent, by
+
+
+def rp_payer(r):
+    return str(r.get("consignee" if r.get("ftype", "TOPAY") == "TOPAY" else "consignor") or r.get("consignor") or r.get("consignee") or "").strip()
+
+
+RP_NOTE = "બિલ બન્યું હોય તો બિલવાળી પાર્ટી અને બિલની રકમ, નહીં તો TO PAY રસીદ લેનારની અને બાકીની મોકલનારની. મળ્યા = રસીદમાં લખેલ એડવાન્સ / PAID રકમ (પછીથી આવેલું પેમેન્ટ આ સોફ્ટવેરમાં લખાતું નથી)."
+
+
+def rp_bills():
+    d1, d2 = rp_period("rb"); per = f"{fmt_d(d1)} થી {fmt_d(d2)}"
+    bs = sorted([b for b in bills() if str(d1) <= str(b.get("inv_date")) <= str(d2)], key=lambda b: (b["inv_date"], b["inv_no"]))
+    ps = {pkey(b["buyer"]): b["buyer"] for b in bs}; w = st.selectbox("પાર્ટી", ["*"] + sorted(ps), key="rb_p", format_func=lambda k: "બધી પાર્ટી" if k == "*" else ps.get(k, k))
+    bs = [b for b in bs if w in ("*", pkey(b["buyer"]))]; T, gp, gm = [], {}, {}
+    for b in bs:
+        rate, _i, amt, tax = pdfs.bill_calc(b, cfg); T.append([b["inv_no"], day(b["inv_date"]), b["buyer"], b.get("buyer_gstin") or "", ", ".join(b.get("lrs") or []), amt, tax if rate else None])
+        for g, k in ((gp, pkey(b["buyer"])), (gm, day(b["inv_date"]).replace(day=1))):
+            x = g.setdefault(k, [0, 0.0]); x[0] += 1; x[1] += amt
+    H = [("બિલ", 10, "n"), ("રકમ રૂા.", 18, "m")]
+    rp_show("બિલ રિપોર્ટ" + ("" if w == "*" else f" - {ps[w]}"), per, [("બિલ યાદી", f"બિલ રિપોર્ટ ({per})", [("બિલ નં.", 13, "c"), ("તારીખ", 13, "d"), ("પાર્ટી", 32, "l"), ("GSTIN", 19, "c"), ("રસીદ નં.", 24, "l"), ("રકમ રૂા.", 15, "m"), ("RCM ટેક્ષ રૂા.", 14, "m")], T, True),
+            ("પાર્ટી પ્રમાણે", f"પાર્ટી પ્રમાણે બિલ ({per})", [("પાર્ટી", 40, "l")] + H, [[ps[k], v[0], round(v[1], 2)] for k, v in sorted(gp.items(), key=lambda x: -x[1][1])], True),
+            ("મહિના પ્રમાણે", f"મહિના પ્રમાણે બિલ ({per})", [("મહિનો", 40, "l")] + H, [[mname(k), v[0], round(v[1], 2)] for k, v in sorted(gm.items())], True)], (("કુલ બિલ", str(len(T))), ("કુલ રકમ", round(sum(x[5] for x in T), 2))), f"Bill_Report_{fmt_d(d1)}_to_{fmt_d(d2)}", "rbx")
+    if any(x[6] for x in T):
+        st.caption("RCM ટેક્ષ પાર્ટી પોતે ભરે છે, એટલે બિલની રકમમાં ઉમેર્યો નથી.")
+
+
+def rp_trucks():
+    d1, d2 = rp_period("rt"); per = f"{fmt_d(d1)} થી {fmt_d(d2)}"; g = {}
+    for r in lrs():
+        if str(d1) <= str(r.get("date")) <= str(d2):
+            g.setdefault(tnorm(r.get("truck")), []).append(r)
+    T = [[truck_fmt(k) if k else "(ટ્રક નથી લખી)", len(v), sum(map(nangs, v)), sum(map(kgs, v)), ", ".join(uniq(r.get("to") for r in v)), round(sum(num(r.get("total")) for r in v), 2), round(sum(map(pdfs.received, v)), 2), round(sum(map(recover, v)), 2)] for k, v in sorted(g.items(), key=lambda x: (not x[0], x[0]))]
+    rp_show("ટ્રક પ્રમાણે રિપોર્ટ", per, [("ટ્રક પ્રમાણે", f"ટ્રક પ્રમાણે રિપોર્ટ ({per})", [("ટ્રક નં.", 18, "c"), ("રસીદ", 9, "n"), ("નંગ", 9, "n"), ("વજન કિ.", 12, "n"), ("ગામ", 34, "l"), ("ટોટલ રૂા.", 15, "m"), ("PAID મળેલ રૂા.", 15, "m"), ("વસુલી રૂા.", 15, "m")], T, True)],
+            (("ટ્રક", str(len([k for k in g if k]))), ("રસીદ", str(sum(x[1] for x in T))), ("વસુલી", round(sum(x[7] for x in T), 2))), f"Truck_wise_{fmt_d(d1)}_to_{fmt_d(d2)}", "rtx")
+    st.caption("એક ટ્રકનો પૂરો રિપોર્ટ 'ટ્રક રિપોર્ટ' મેનુમાં PDF + Excel સાથે છે.")
+
+
+def rp_ledger():
+    role = st.radio("કોનું લેજર?", ["મોકલનાર", "લેનાર", "બધી પાર્ટી"], horizontal=True, key="rl_r"); rows, ent, by = rp_book(); ns = {}
+    for r in rows:
+        for x in ([r.get("consignor")] if role != "લેનાર" else []) + ([r.get("consignee")] if role != "મોકલનાર" else []) + ([by[r["lr_no"]][0]] if role == "બધી પાર્ટી" and r["lr_no"] in by else []):
+            if str(x or "").strip():
+                ns.setdefault(pkey(x), str(x).strip())
+    if not ns:
+        st.info("હજી કોઈ રસીદમાં પાર્ટી નથી."); return
+    if ss.get("rl_p") not in ns:
+        ss["rl_p"] = None
+    pk = st.selectbox("પાર્ટી પસંદ કરો", sorted(ns, key=lambda k: ns[k]), index=None, key="rl_p", format_func=lambda k: ns.get(k, ""), placeholder="નામ લખીને શોધો"); d1, d2 = rp_period("rl")
+    if not pk:
+        return
+    L = [e[1:] for e in ent if pkey(e[0]) == pk]
+    for r in rows:      # જે રસીદનું ભાડું બીજી પાર્ટી આપશે: ફક્ત માહિતી
+        who = by[r["lr_no"]][0] if r["lr_no"] in by else rp_payer(r)
+        if pkey(who) != pk and pk in (pkey(r.get("consignor")), pkey(r.get("consignee"))):
+            L.append((day(r.get("date")) or today(), f"રસીદ {r['lr_no']}", f"{r.get('frm') or ''} થી {r.get('to') or ''} | ભાડું {who} આપશે", 0.0, 0.0))
+    L.sort(key=lambda e: (e[0], e[4] > 0, e[1])); bal = op = round(sum(e[3] - e[4] for e in L if e[0] < d1), 2); T = [["", "", "ઓપનીંગ બાકી", None, None, op]]
+    for e in L:
+        if d1 <= e[0] <= d2:
+            bal = round(bal + e[3] - e[4], 2); T.append([e[0], e[1], e[2], e[3] or None, e[4] or None, bal])
+    dr, cr = (round(sum(x[i] or 0 for x in T), 2) for i in (3, 4)); per = f"{fmt_d(d1)} થી {fmt_d(d2)}"
+    T.append(["", "", "કુલ", dr, cr, bal])
+    rp_show(f"લેજર - {ns[pk]}", per, [("લેજર", f"લેજર: {ns[pk]} ({per})", [("તારીખ", 13, "d"), ("રસીદ / બિલ", 15, "l"), ("વિગત", 48, "l"), ("રકમ રૂા.", 15, "m"), ("મળ્યા રૂા.", 15, "m"), ("બાકી રૂા.", 15, "m")], T, False)],
+            (("ઓપનીંગ", op), ("રકમ", dr), ("મળ્યા", cr), ("બાકી", bal)), fname("Ledger", ns[pk], fmt_d(d2)), "rlx")
+    st.caption(RP_NOTE)
+
+
+def rp_due():
+    _r, ent, _b = rp_book(); g = {}
+    for e in ent:
+        x = g.setdefault(pkey(e[0]), [e[0] or "(નામ નથી)", 0.0, 0.0]); x[1] += e[4]; x[2] += e[5]
+    only = st.checkbox("ફક્ત જેની પાસે બાકી છે", value=True, key="rd_o"); T = sorted([[x[0], round(x[1], 2), round(x[2], 2), round(x[1] - x[2], 2)] for x in g.values() if not only or x[1] - x[2] > .5], key=lambda x: -x[3]); per = f"{fmt_d(today())} સુધી"
+    rp_show("પાર્ટી બાકી", per, [("પાર્ટી બાકી", f"પાર્ટી પ્રમાણે બાકી ({per})", [("પાર્ટી", 42, "l"), ("કુલ રકમ રૂા.", 18, "m"), ("મળ્યા રૂા.", 18, "m"), ("બાકી રૂા.", 18, "m")], T, True)], (("પાર્ટી", str(len(T))), ("કુલ બાકી", round(sum(x[3] for x in T), 2))), f"Party_Baki_{fmt_d(today())}", "rdx")
+    st.caption(RP_NOTE)
+
+
+def page_report():
+    R = {"📄 રસીદ રિપોર્ટ (દિવસ / મહિનો / ગામ / ઓફીસ)": rp_lr, "🧾 બિલ રિપોર્ટ": rp_bills, "🚛 ટ્રક પ્રમાણે": rp_trucks, "📗 મોકલનાર / લેનાર લેજર": rp_ledger, "👥 પાર્ટી પ્રમાણે બાકી": rp_due}
+    if not BILL_ON:
+        R.pop("🧾 બિલ રિપોર્ટ")
+    R[st.selectbox("📑 કયો રિપોર્ટ જોઈએ?", list(R), key="rp_which")]()
+
+
+def rp_lr():
+    d1, d2 = rp_period("rp")
     rows = sorted([r for r in lrs() if str(d1) <= str(r.get("date")) <= str(d2)], key=lambda r: (r["date"], r["lr_no"]))
     tot = lambda rs: [len(rs), sum(map(nangs, rs)), sum(num(r.get("total")) for r in rs), sum(num(r.get("advance")) for r in rs), sum(map(pdfs.received, rs)), sum(map(pdfs.balance, rs)), sum(map(recover, rs))]
     T = tot(rows); st.caption(f"{fmt_d(d1)} થી {fmt_d(d2)}")
@@ -1691,14 +1814,14 @@ def page_report():
         else:
             act_table(lr_table(rows), map(A_lr, rows), "rp", tab)
     per = f"({fmt_d(d1)} થી {fmt_d(d2)})"; hc = [("રસીદ", 9, "n"), ("નંગ", 9, "n"), ("ટોટલ રૂા.", 15, "m"), ("એડવાન્સ રૂા.", 15, "m"), ("PAID મળેલ રૂા.", 15, "m"), ("બાકી રૂા.", 15, "m"), ("વસુલી રૂા.", 15, "m")]
-    x = excel.book(cfg, [("દિવસ પ્રમાણે", "દિવસ પ્રમાણે રિપોર્ટ " + per, [("તારીખ", 13, "d"), ("વાર", 13, "l")] + hc, [[k, DN[k.weekday()]] + tot(v) for k, v in days], True),
+    sh = [("દિવસ પ્રમાણે", "દિવસ પ્રમાણે રિપોર્ટ " + per, [("તારીખ", 13, "d"), ("વાર", 13, "l")] + hc, [[k, DN[k.weekday()]] + tot(v) for k, v in days], True),
                          ("મહિના પ્રમાણે", "મહિના પ્રમાણે રિપોર્ટ " + per, [("મહિનો", 20, "l")] + hc, [[mname(k)] + tot(v) for k, v in mons], True),
                          ("ગામ પ્રમાણે", "ગામ પ્રમાણે રિપોર્ટ " + per, [("ગામ", 20, "l")] + hc, [[k] + tot(v) for k, v in vil], True),
                          ("ઓફીસ પ્રમાણે", "બુકીંગ ઓફીસ પ્રમાણે રિપોર્ટ " + per, [("બુકીંગ ઓફીસ", 20, "l")] + hc, [[k] + tot(v) for k, v in ofg], True),
                          ("રસીદ યાદી", "રસીદ વિગત " + per, [("રસીદ નં.", 11, "c"), ("તારીખ", 13, "d"), ("સમય", 11, "c"), ("બુકીંગ", 13, "c"), ("મોકલનાર", 28, "l"), ("લેનાર", 28, "l"), ("ક્યાંથી", 14, "l"), ("ગામ", 15, "l"), ("ટ્રક નં.", 16, "c"), ("માલ", 24, "l"), ("નંગ", 8, "n"),
                           ("વજન કિ.", 10, "n"), ("ભાડું", 9, "c"), ("ટોટલ રૂા.", 13, "m"), ("એડવાન્સ રૂા.", 13, "m"), ("PAID મળેલ રૂા.", 13, "m"), ("બાકી રૂા.", 13, "m"), ("વસુલી રૂા.", 13, "m")],
-                          [[r["lr_no"], day(r["date"]), pdfs.tm(r.get("time")), r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck")), goods(r), nangs(r), kgs(r), pdfs.FT_SHORT.get(r.get("ftype"), "")] + tot([r])[2:] for r in rows], True)])
-    st.download_button("📥 Excel રિપોર્ટ ડાઉનલોડ", x, file_name=f"LR_Report_{fmt_d(d1)}_to_{fmt_d(d2)}.xlsx", mime=XLSX, type="primary", width='stretch')
+                          [[r["lr_no"], day(r["date"]), pdfs.tm(r.get("time")), r.get("office") or "", r.get("consignor"), r.get("consignee"), r.get("frm"), r.get("to"), truck_fmt(r.get("truck")), goods(r), nangs(r), kgs(r), pdfs.FT_SHORT.get(r.get("ftype"), "")] + tot([r])[2:] for r in rows], True)]
+    rp_buttons("રસીદ રિપોર્ટ", f"{fmt_d(d1)} થી {fmt_d(d2)}", sh, (("કુલ રસીદ", str(T[0])), ("કુલ નંગ", f"{T[1]:g}"), ("ટોટલ", round(T[2], 2)), ("વસુલી", round(T[6], 2))), f"LR_Report_{fmt_d(d1)}_to_{fmt_d(d2)}", "rpx")
 
 
 # ==================== ૧૦. કંપની વિગત ====================
