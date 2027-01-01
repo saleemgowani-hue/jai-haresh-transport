@@ -2185,6 +2185,19 @@ st.markdown(f"<h2 style='color:#9E175C;margin:0;padding:0'>🚚 {cfg('COMPANY_NA
 if sub_offices():
     st.caption(f"👤 {my_office() or main_office()}")
 st.title("🎤 बोलकर या फॉर्म भरकर LR बनाएं")
+with st.expander("📲 Mobile par icon banayein – baar baar WhatsApp mein link na dhoondhein"):
+    st.markdown(
+        "Ek baar ye kar lein, phir mobile ki screen par software ka **icon** ban jayega. Us par tap karte hi software seedha khulega.\n\n"
+        "**Android (Chrome):**\n"
+        "1. Ye software **Chrome** mein kholein (WhatsApp ke andar khula ho to upar ⋮ dabakar **Open in Chrome** chunein).\n"
+        "2. Chrome mein upar daayein **⋮ (teen dot)** dabayein.\n"
+        "3. **Add to Home screen** (ya *Home screen par jodein*) dabayein, naam rakhein, phir **Add**.\n\n"
+        "**iPhone (Safari):**\n"
+        "1. Ye software **Safari** mein kholein.\n"
+        "2. Neeche **Share ⬆️** button dabayein.\n"
+        "3. **Add to Home Screen** chunkar **Add** dabayein.\n\n"
+        "💡 Computer par: Chrome mein upar address bar ke paas ⭐ dabakar bookmark kar lein, ya ⋮ → *Cast, save and share* → **Install page as app**."
+    )
 page = st.radio("મેનુ", list(PAGES), key="page", on_change=menu_cb, horizontal=True, label_visibility="collapsed", format_func=lambda k: PAGES[k][0])
 if page not in ("new", "bill", "company", "backup", "password", "memo"):      # યાદીવાળા પેજ પહોળા
     st.markdown("<style>[data-testid='stMainBlockContainer'], .block-container {max-width: 1500px !important;}</style>", unsafe_allow_html=True)
